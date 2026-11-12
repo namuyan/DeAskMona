@@ -1,0 +1,32 @@
+
+# 掲示板サンプル：ねこの可愛さについて
+# [thread] スレッド作成 / [profile] プロフィール / [pN] 投稿 / [tip] 投げ銭
+# 引用は >>pN で指定。引用先は前のラウンドの投稿に限る。
+
+== round 0
+[thread] yang
+ねこの可愛さについて
+猫の好きなところを気軽に語ろう。
+[profile] yang
+name=やん
+[profile] bosshi
+name=ぼっし
+[profile] mocha
+name=もか
+[profile] radeo
+name=らでおD
+icon=🐈
+url1=https://example.com/d
+
+== round 1
+[p1] mocha
+寝ている猫の、前足を顔に乗せた姿が好き。
+[p2] yang
+わかる。安心しきった感じがいいよね。
+
+== round 2
+[p3] bosshi
+>>p1 あの寝方、たまに前足がぴくっと動くのもかわいい。
+[p4] radeo
+箱を見つけると、とりあえず入ってみるのも猫らしい。
+[tip] yang -> p3 0.114114

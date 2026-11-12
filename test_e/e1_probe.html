@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>層E1 Mpurse の確認</title>
+<style>
+  :root { --fg: #222; --bg: #fff; --muted: #666; --line: #ddd; --pass: #137333; --fail: #c5221f; --info: #555; }
+  @media (prefers-color-scheme: dark) { :root { --fg: #e6e6e6; --bg: #1b1b1b; --muted: #999; --line: #444; --pass: #81c995; --fail: #f28b82; --info: #aaa; } }
+  body { font-family: system-ui, sans-serif; color: var(--fg); background: var(--bg); max-width: 960px; margin: 1em auto; padding: 0 16px; line-height: 1.5; }
+  h1 { font-size: 1.3em; } h2 { font-size: 1.05em; margin-top: 1.5em; border-bottom: 1px solid var(--line); }
+  button { font-size: 1em; padding: .35em .9em; margin: .2em .4em .2em 0; cursor: pointer; }
+  .muted { color: var(--muted); font-size: .9em; }
+  .warn { border: 1px solid var(--fail); padding: .5em .8em; border-radius: 4px; }
+  table { border-collapse: collapse; width: 100%; font-size: .9em; } td, th { border-bottom: 1px solid var(--line); padding: .2em .4em; text-align: left; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .PASS { color: var(--pass); font-weight: bold; } .FAIL { color: var(--fail); font-weight: bold; } .INFO { color: var(--info); }
+  pre { white-space: pre-wrap; word-break: break-all; margin: .1em 0 .3em 2.5em; font-size: .85em; color: var(--muted); }
+  #log div { margin: .15em 0; }
+</style>
+</head>
+<body>
+<h1 id="heading">層E1 Mpurse の確認（送信しない）</h1>
+<p class="warn">このページは Tx を<b>送信しません</b>。Mpurse の確認画面には実際の金額が表示されますが、署名済み Tx はノードの
+  <code>testmempoolaccept</code> で検証するだけです（サーバーは sendrawtransaction を拒否します）。</p>
+<p id="status" class="muted">読み込み中…</p>
+
+<h2>まとめて実行</h2>
+<p class="muted">Mpurse はページを開いてから約30秒で接続が切れることがあります。ページを開き直した直後に押すと、1→2→3 を続けて行います。<br>
+  multi は、選んだ候補のうち「1つで費用をまかなえる UTXO」を自動で外して build し直すので、まとめて実行で試せます
+  （1つでは足りない小さい UTXO が2つ以上要ります）。</p>
+<label>署名のケース
+  <select id="case">
+    <option value="short">short：プロフィール（OP_RETURN だけ）</option>
+    <option value="long">long：スレ立て（OP_RETURN＋マルチシグ）</option>
+    <option value="multi">multi：複数の入力（小さい UTXO だけで組む）</option>
+  </select></label>
+<button id="all">1→2→3 をまとめて実行</button>
+
+<h2>1. アドレス</h2>
+<button id="b1">getAddress</button>
+<h2>2. UTXO</h2>
+<button id="b2">counterParty('get_unspent_txouts')</button>
+<div id="utxos"></div>
+<h2>3. build → すぐに署名</h2>
+<button id="b3">build → signRawTransaction</button>
+<span class="muted">署名の確認画面で「拒否」した場合も記録します（拒否のときの例外の形を見るため）</span>
+<h2>4. ノードと照合（任意）</h2>
+<button id="b4">scantxoutset と比べる</button>
+<span class="muted">ノードが UTXO 全体を走査するので、数分かかることがあります</span>
+
+<h2>結果</h2>
+<div id="log"></div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const state = { address: null, utxos: [], config: null };
+
+function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+function show(title, checks) {
+  const box = document.createElement("div");
+  box.innerHTML = `<h3>${esc(title)}</h3>` + (checks || []).map((c) =>
+    `<div><span class="${esc(c.result)}">[${esc(c.result)}]</span> ${esc(c.name)}` +
+    (c.detail ? `<pre>${esc(c.detail)}</pre>` : "") + "</div>").join("");
+  $("log").prepend(box);
+}
+
+function describeError(e) {
+  const d = { type: typeof e, string: String(e) };
+  if (e && typeof e === "object") {
+    d.name = e.name; d.message = e.message; d.keys = Object.keys(e);
+    try { d.json = JSON.stringify(e); } catch (_) { d.json = null; }
+  }
+  return d;
+}
+
+async function timed(fn) {
+  const t0 = performance.now();
+  try {
+    return { result: await fn(), error: null, ms: Math.round(performance.now() - t0) };
+  } catch (e) {
+    return { result: null, error: describeError(e), ms: Math.round(performance.now() - t0) };
+  }
+}
+
+async function post(path, body) {
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`${path}: HTTP ${r.status} ${JSON.stringify(j)}`);
+  return j;
+}
+
+async function waitForMpurse(ms = 1500) {
+  const end = Date.now() + ms;
+  while (!window.mpurse && Date.now() < end) await new Promise((r) => setTimeout(r, 100));
+  return window.mpurse || null;
+}
+
+async function step1() {
+  const mp = await waitForMpurse();
+  if (!mp) { show("1. アドレス", [{ result: "FAIL", name: "window.mpurse がありません（拡張が入っていない・HTTPS でない）", detail: "" }]); return false; }
+  const members = Object.keys(mp).map((k) => `${k}:${typeof mp[k]}`);
+  const r = await timed(() => mp.getAddress());
+  if (r.error) { show("1. アドレス", [{ result: "FAIL", name: "getAddress が失敗（ロック中など）", detail: JSON.stringify(r.error) }]); return false; }
+  state.address = r.result;
+  const j = await post("/e1/address", { address: r.result, ms: r.ms, members });
+  show(`1. アドレス ${r.result}`, j.checks);
+  return true;
+}
+
+function renderUtxos() {
+  const rows = state.utxos.map((u, i) =>
+    `<tr><td><input type="checkbox" data-i="${i}" checked></td><td>${esc(u.txid.slice(0, 16))}…:${u.vout}</td>` +
+    `<td class="num">${(u.value / 1e8).toFixed(8)}</td><td class="num">${esc(u.confirmations ?? "-")}</td></tr>`).join("");
+  $("utxos").innerHTML = state.utxos.length
+    ? `<table><tr><th>候補</th><th>outpoint</th><th>MONA</th><th>承認数</th></tr>${rows}</table>`
+    : '<p class="muted">UTXO がありません</p>';
+}
+
+function selectedUtxos() {
+  const picked = [...document.querySelectorAll("#utxos input[type=checkbox]")].filter((x) => x.checked)
+    .map((x) => state.utxos[Number(x.dataset.i)]);
+  return picked.sort((a, b) => b.value - a.value).slice(0, 50).map((u) => ({ txid: u.txid, vout: u.vout, value: u.value }));
+}
+
+async function step2() {
+  if (!state.address && !(await step1())) return false;
+  const mp = window.mpurse;
+  const def = await timed(() => mp.counterParty("get_unspent_txouts", { address: state.address }));
+  const unc = await timed(() => mp.counterParty("get_unspent_txouts", { address: state.address, unconfirmed: true }));
+  const j = await post("/e1/utxos", { address: state.address, default: def, unconfirmed: unc });
+  show("2. UTXO", j.checks);
+  state.utxos = j.utxos || [];
+  renderUtxos();
+  return state.utxos.length > 0;
+}
+
+function caseRequest(kind) {
+  if (kind === "long") {
+    return { path: "thread_create", params: { title: "E1 署名の確認", description: "送信しない確認用のTx。".repeat(8) } };
+  }
+  return { path: "profile_meta", params: { profile: { name: "E1" } } };
+}
+
+async function buildTx(path, request) {
+  const t0 = performance.now();
+  const r = await fetch(`/api/v1/tx/build/${path}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
+  const body = await r.json().catch(() => ({}));
+  return { ok: r.ok, status: r.status, body, ms: Math.round(performance.now() - t0) };
+}
+
+async function step3() {
+  if (!state.utxos.length && !(await step2())) return;
+  const kind = $("case").value;
+  const { path, params } = caseRequest(kind);
+  let utxos = selectedUtxos();
+  if (!utxos.length) { show("3. 署名", [{ result: "FAIL", name: "UTXO の候補が選ばれていません", detail: "" }]); return; }
+  let candidatesNote = null;
+  if (kind === "multi") {
+    // 1つで費用をまかなえる UTXO を外す：まず選んだ候補で build して入力1つの費用を知り、それ未満の UTXO だけを残す。
+    // 入力が増えると費用も増えるので、残った UTXO はどれも1つでは足りない
+    const probe = await buildTx(path, { address: state.address, utxos, ...params });
+    if (probe.ok) {
+      const cost = probe.body.total_cost;
+      const small = utxos.filter((u) => u.value < cost);
+      candidatesNote = `入力1つの費用 ${cost} wat。候補 ${utxos.length} 件のうち、それ未満の ${small.length} 件を使う`;
+      if (small.length < 2) {
+        show("3. 署名（multi）", [{ result: "FAIL", name: "1つでは足りない小さい UTXO が2つ以上ありません", detail:
+          `${candidatesNote}。Mpurse で自分宛てに ${cost} wat 未満の少額を2回以上送って UTXO を分けてから、やり直してください` }]);
+        return;
+      }
+      utxos = small;
+    }
+  }
+  const request = { address: state.address, utxos, ...params };
+  const b = await buildTx(path, request);
+  const body = { case: kind, address: state.address, request, ms_build: b.ms, candidates_note: candidatesNote };
+  if (!b.ok) {
+    body.build_error = { status: b.status, body: b.body };
+  } else {
+    body.build = b.body;
+    const s = await timed(() => window.mpurse.signRawTransaction(b.body.unsigned_tx));   // build の直後にすぐ署名する
+    body.signed = s.result; body.sign_error = s.error; body.ms_sign = s.ms;
+  }
+  const j = await post("/e1/sign", body);
+  show(`3. 署名（${kind}）`, j.checks);
+}
+
+async function step4() {
+  if (!state.address) { show("4. ノードと照合", [{ result: "FAIL", name: "先に 1・2 を行ってください", detail: "" }]); return; }
+  show("4. ノードと照合", [{ result: "INFO", name: "scantxoutset を実行中…（数分かかることがあります）", detail: "" }]);
+  const j = await post("/e1/scan", { address: state.address, utxos: state.utxos });
+  show("4. ノードと照合", j.checks);
+}
+
+function guard(fn) {
+  return async () => {
+    document.querySelectorAll("button").forEach((b) => (b.disabled = true));
+    try { await fn(); } catch (e) { show("エラー", [{ result: "FAIL", name: String(e), detail: "" }]); }
+    finally { document.querySelectorAll("button").forEach((b) => (b.disabled = false)); }
+  };
+}
+
+$("b1").onclick = guard(step1);
+$("b2").onclick = guard(step2);
+$("b3").onclick = guard(step3);
+$("b4").onclick = guard(step4);
+$("all").onclick = guard(async () => { state.address = null; state.utxos = []; if (await step1() && await step2()) await step3(); });
+
+(async () => {
+  try {
+    state.config = await (await fetch("/e1/config")).json();
+    const label = state.config.network_label;
+    $("heading").textContent = `層E1 Mpurse の確認（${label}・送信しない）`;
+    document.title = `層E1 Mpurse の確認（${label}）`;
+    const info = await (await fetch("/api/v1/info")).json();
+    $("status").textContent = `network=${info.network} magic=${info.magic} indexer の末尾 ${info.height}／ノード ${info.node ? info.node.height : "不明"}` +
+      `（${info.sync}）。記録: test_e/${state.config.results}`;
+  } catch (e) { $("status").textContent = `WebAPI に接続できません: ${e}`; }
+})();
+</script>
+</body>
+</html>
