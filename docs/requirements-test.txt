@@ -1,0 +1,9 @@
+# DeAskMona テスト時の依存（tests/ と test_*/）
+# 運用時の依存に、テスト用のものを加える
+
+-r requirements.txt
+
+pytest
+
+# FastAPI の TestClient が使う
+httpx2

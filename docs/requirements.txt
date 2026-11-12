@@ -1,0 +1,17 @@
+# DeAskMona 運用時の依存（indexer と WebAPI）
+# 対象は Python 3.9 以上
+#
+# FastAPI と Pydantic は、動作を確かめたバージョンに固定する（WEB_API.md 1章）。
+# 固定するときは、動いている環境で `pip freeze` の値を確かめ、`==` に書き換える。
+
+# WebAPI
+fastapi
+pydantic>=2,<3
+uvicorn
+
+# monacoind の RPC（jsonrpc.py）
+requests
+
+# アドレス（address.py）
+base58
+bech32
