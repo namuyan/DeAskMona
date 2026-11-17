@@ -819,6 +819,7 @@ def test_is_valid_url(url, ok):
 FAKE_SIG = bytes([0x30, 69]) + bytes(69) + b"\x01"          # DER 風の署名 + sighash（72バイト）
 FAKE_PUB = b"\x02" + bytes(32)
 SIGNED_SCRIPT = ScriptSig(bytes([len(FAKE_SIG)]) + FAKE_SIG + bytes([33]) + FAKE_PUB)
+UNCOMPRESSED_SCRIPT = ScriptSig(bytes([len(FAKE_SIG)]) + FAKE_SIG + bytes([65]) + b"\x04" + bytes(64))
 
 
 def signed_tx(data: bytes, sig: ScriptSig = SIGNED_SCRIPT) -> str:
@@ -907,6 +908,31 @@ def test_broadcast_rejected_before_rpc(tx):
         core.broadcast(CFG, core.BroadcastRequest(signed_tx=tx), rpc)
     assert e.value.status == 400
     assert rpc.calls == []
+
+
+@pytest.mark.parametrize("scripts", [
+    [UNCOMPRESSED_SCRIPT],
+    [SIGNED_SCRIPT, UNCOMPRESSED_SCRIPT],        # 1つでも非圧縮なら拒否する
+])
+def test_broadcast_rejects_uncompressed_pubkey(scripts):
+    """非圧縮の公開鍵は、手数料の見積もりが足りず最低手数料率を下回りうるので、ノードに送らない"""
+    inputs = [(tx_n(i + 1), 0, sig, COIN) for i, sig in enumerate(scripts)]
+    tx = build_unsigned_tx(inputs, YANG, board_data()).binary.hex()
+    rpc = FakeRpc()
+    with pytest.raises(core.ApiError) as e:
+        core.broadcast(CFG, core.BroadcastRequest(signed_tx=tx), rpc)
+    assert e.value.status == 400
+    assert "非圧縮" in e.value.detail
+    assert rpc.calls == []
+
+
+def test_broadcast_accepts_compressed_pubkeys():
+    """圧縮鍵（02／03 で始まる33バイト）の入力は、複数あっても送る"""
+    other = ScriptSig(bytes([len(FAKE_SIG)]) + FAKE_SIG + bytes([33]) + b"\x03" + bytes(32))
+    inputs = [(tx_n(1), 0, SIGNED_SCRIPT, COIN), (tx_n(2), 0, other, COIN)]
+    tx = build_unsigned_tx(inputs, YANG, board_data()).binary.hex()
+    rpc = FakeRpc()
+    assert core.broadcast(CFG, core.BroadcastRequest(signed_tx=tx), rpc).txid == "ab" * 32
 
 
 def test_broadcast_too_large():
