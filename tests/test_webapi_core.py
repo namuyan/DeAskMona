@@ -19,7 +19,7 @@ from address import Address, ScriptSig
 from database import Database, MAX_POSTS_PER_THREAD
 from network import MAINNET
 from protocol import POST_DELAY_K, MessageType, Protocol, TxContext
-from transaction import build_unsigned_tx, decode_binary_tx
+from transaction import MINIMUM_FEE_BY_KB, build_unsigned_tx, decode_binary_tx
 from txobj import Txid
 
 MAGIC = 0xDEDE
@@ -547,7 +547,8 @@ def apply(db_path, res: core.BuildResponse, sender: Address, values: list[int],
     ctx = TxContext(height, txindex, Txid(hashlib.sha256(res.unsigned_tx.encode()).digest()),
                     T0 + 9999, [(bytes(s), a) for s, a in outs],
                     [(txid, vout) for txid, vout, _, _ in ins],
-                    lambda txid, vout: (bytes(sender), prev[(bytes(txid), vout)]))
+                    lambda txid, vout: (bytes(sender), prev[(bytes(txid), vout)]),
+                    res.fee * 1000 // MINIMUM_FEE_BY_KB)     # vsize = builder の見積もり（署名後の最大サイズ）
     with Database(db_path) as w:
         proto = Protocol(w, MAGIC)
         with w.block_transaction():

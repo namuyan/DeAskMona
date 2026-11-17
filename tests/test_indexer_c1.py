@@ -32,12 +32,13 @@ from database import Database
 from indexer import Indexer
 from lib import encode_compact_size, sha256d
 from protocol import Protocol, POST_DELAY_K
-from transaction import build_unsigned_tx, decode_binary_tx
+from transaction import MINIMUM_FEE_BY_KB, build_unsigned_tx, decode_binary_tx
 from txobj import Txid, make_opreturn_script, make_multisig_script
 
 START = 3_500_000            # BBS_START_HEIGHT 相当。この高さでスレッド（thread_id = START << 6）を作る
 MAGIC = 0xDEDE               # mainnet（conftest で BBS_NETWORK=main）
 COIN = 100_000_000
+RAW_VSIZE = 250              # send_raw が作る偽の Tx の vsize（既定の手数料は最低手数料率ちょうど）
 BLOCK_TIME = 1_760_000_000   # START の block time。以降 90秒ずつ
 TABLES = ("block", "thread", "thread_meta", "post", "tip", "profile")
 
@@ -135,10 +136,11 @@ class RpcError(RuntimeError):
         super().__init__({"code": code, "message": message})
 
 
-def _tx_json(txid: Txid, vin: list, outputs: list, raw: bytes = b"") -> dict:
+def _tx_json(txid: Txid, vin: list, outputs: list, raw: bytes = b"", vsize: int = 0) -> dict:
     return {
         "txid": txid.hex(),
         "hex": raw.hex(),
+        "vsize": vsize,
         "vin": vin,
         "vout": [{"value": amount / COIN, "n": n, "scriptPubKey": {"hex": bytes(s).hex()}}
                  for n, (s, amount) in enumerate(outputs)],
@@ -238,24 +240,28 @@ class FakeNode:
              utxos: Optional[list[Utxo]] = None, change: Optional[Address] = None) -> Sent:
         """build_unsigned_tx で作ったTxを pending に積む（未署名Txの scriptSig は前出力のscript）"""
         utxos = utxos or [self.fund(sender)]
-        raw = build_unsigned_tx([(u.txid, u.vout, ScriptSig(u.script), u.amount) for u in utxos],
-                                change or sender, data, list(pay)).binary
-        _, outs = decode_binary_tx(raw)
+        res = build_unsigned_tx([(u.txid, u.vout, ScriptSig(u.script), u.amount) for u in utxos],
+                                change or sender, data, list(pay))
+        _, outs = decode_binary_tx(res.binary)
         outputs = [(bytes(s), a) for s, a in outs]
-        return self._queue(Txid(sha256d(raw)), utxos, outputs, raw)
+        # vsize は builder の見積もり（署名後の最大サイズ）。手数料率はちょうど最低手数料率になる
+        return self._queue(Txid(sha256d(res.binary)), utxos, outputs, res.binary, res.size)
 
     def send_raw(self, sender: Address, outputs: list[tuple[bytes, int]],
-                 fee: int = 10_000) -> Sent:
-        """出力を手で並べたTx（お釣りは最後に自動で足す）"""
+                 fee: Optional[int] = None, vsize: int = RAW_VSIZE) -> Sent:
+        """出力を手で並べたTx（お釣りは最後に自動で足す）。fee を省くと、vsize に対する最低手数料"""
+        if fee is None:
+            fee = vsize * MINIMUM_FEE_BY_KB // 1000
         u = self.fund(sender)
         outputs = list(outputs) + [(bytes(sender), u.amount - sum(a for _, a in outputs) - fee)]
-        return self._queue(Txid(sha256d(b"raw" + self._unique())), [u], outputs)
+        return self._queue(Txid(sha256d(b"raw" + self._unique())), [u], outputs, vsize=vsize)
 
     def send_payment(self, sender: Address, to: Address, amount: int) -> Sent:
         return self.send_raw(sender, [(bytes(to), amount)])
 
-    def _queue(self, txid: Txid, utxos: list[Utxo], outputs: list, raw: bytes = b"") -> Sent:
-        s = Sent(_tx_json(txid, [_vin(u) for u in utxos], outputs, raw), utxos, outputs)
+    def _queue(self, txid: Txid, utxos: list[Utxo], outputs: list, raw: bytes = b"",
+               vsize: int = RAW_VSIZE) -> Sent:
+        s = Sent(_tx_json(txid, [_vin(u) for u in utxos], outputs, raw, vsize), utxos, outputs)
         self.pending.append(s)
         return s
 
@@ -613,6 +619,25 @@ def test_layout_payment_between_data_outputs(thread_ready, node, env):
 def test_layout_wrong_magic_ignored(thread_ready, node, env):
     node.send(BOSSHI, m_post(T, "テストネット世代1", magic=0xDE01))
     node.send(BOSSHI, m_post(T, "未来のバージョン", ver=2))
+    node.mine()
+    env.sync()
+    assert env.db.get_posts(T) == []
+
+
+def test_fee_rate_boundary(thread_ready, node, env):
+    """最低手数料率ちょうどは有効、1 wat 不足は無効（getblock の vsize で判定する）"""
+    outputs = [(make_opreturn_script(m_post(T, "boundary")), 0)]
+    ok = node.send_raw(BOSSHI, outputs)                                   # 既定 = 最低手数料ちょうど
+    node.send_raw(BOSSHI, outputs, fee=RAW_VSIZE * MINIMUM_FEE_BY_KB // 1000 - 1)
+    node.mine()
+    env.sync()
+    assert [bytes(p["txid"]) for p in env.db.get_posts(T)] == [bytes(ok.txid)]
+
+
+def test_fee_rate_uses_vsize(thread_ready, node, env):
+    """同じ手数料でも vsize が大きければ手数料率が足りない"""
+    outputs = [(make_opreturn_script(m_post(T, "vsize")), 0)]
+    node.send_raw(BOSSHI, outputs, fee=RAW_VSIZE * MINIMUM_FEE_BY_KB // 1000, vsize=RAW_VSIZE + 1)
     node.mine()
     env.sync()
     assert env.db.get_posts(T) == []

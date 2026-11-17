@@ -14,6 +14,7 @@ from protocol import (MessageType, Protocol, TxContext, make_magic, is_candidate
                       read_data_stream, decode_text, decode_kv, Header,
                       AUTHOR_KINDS, MAX_DECODED_SIZE, POST_DELAY_K, MAX_THREADS_PER_BLOCK,
                       MAX_THREAD_HEIGHT, make_thread_id, thread_height)
+from transaction import MINIMUM_FEE_BY_KB
 from txobj import Txid
 
 MAGIC = 0xDEDE
@@ -24,6 +25,8 @@ P2WSH = b"\x00\x20" + b"\xee" * 32                   # 投稿者として無効�
 P2TR = b"\x51\x20" + b"\xdd" * 32                    # 投稿者として無効
 H = 3_500_000                                        # スレッドを作るブロックの高さ
 TID = H << 6                                         # その最初のスレッドの thread_id（仕様 第4章）
+VSIZE = 200                                          # ctx() の Tx の vsize
+MIN_FEE = VSIZE * MINIMUM_FEE_BY_KB // 1000          # その最低手数料（1,000 wat/byte × 200 = 200,000 wat）
 
 
 # ---- スクリプト・ストリームの組み立て ----------------------------------------------------------
@@ -88,7 +91,7 @@ class Resolver:
 
 
 def ctx(scripts, height=H + POST_DELAY_K, txindex=1, author=A, extra=(), txid=None,
-        input_value=1_000_000, n_inputs=1, amounts=None):
+        input_value=1_000_000, n_inputs=1, amounts=None, vsize=VSIZE):
     """scripts: データ出力。extra: その後ろの (script, amount)。"""
     outputs = [(s, 0 if s[0] == 0x6A else 78_000) for s in scripts]
     if amounts is not None:
@@ -97,7 +100,7 @@ def ctx(scripts, height=H + POST_DELAY_K, txindex=1, author=A, extra=(), txid=No
     txid = txid or Txid.fromhex(f"{height:016x}{txindex:08x}".ljust(64, "f"))
     inputs = [(Txid.fromhex("ab" * 32), i) for i in range(n_inputs)]
     return TxContext(height, txindex, txid, 1_700_000_000, outputs, inputs,
-                     Resolver(author, input_value))
+                     Resolver(author, input_value), vsize)
 
 
 class FakeDB:
@@ -470,6 +473,72 @@ def test_resolver_error_propagates(proto):
 
 
 # ================================================================================
+# 最低手数料率（仕様 第1章）：下回る Tx は、種別を問わず無効
+# ================================================================================
+
+def test_min_fee_is_exact():
+    assert MIN_FEE == 200_000       # MINIMUM_FEE_BY_KB = 1,000,000 wat/kB なので 1 byte = 1,000 wat
+
+
+@pytest.mark.parametrize("mtype, body, height, needs_thread", [
+    (0x01, b"\x00t\nd", H, False),                                      # THREAD_CREATE
+    (0x02, tid4() + b"\x00" + kv((b"k", b"v")), H + POST_DELAY_K, True),  # THREAD_META
+    (0x10, tid4() + b"\x00hi", H + POST_DELAY_K, True),                  # THREAD_POST
+    (0x20, b"\x00" + kv((b"name", b"n")), H, False),                     # PROFILE_META
+])
+@pytest.mark.parametrize("delta, valid", [(0, True), (1, True), (-1, False)])
+def test_min_fee_rate_boundary(proto, db, mtype, body, height, needs_thread, delta, valid):
+    """最低手数料ちょうどは有効、1 wat 不足は無効"""
+    if needs_thread:
+        create_thread(proto)
+    c = ctx(to_scripts(stream(mtype, body)), height=height, input_value=MIN_FEE + delta)
+    assert c.fee == MIN_FEE + delta
+    assert (proto.process_tx(c) is not None) is valid
+
+
+@pytest.mark.parametrize("delta, valid", [(0, True), (-1, False)])
+def test_tip_min_fee_rate_boundary(thread_with_post, db, delta, valid):
+    """THREAD_TIPPING も同じ。投げ銭の出力（100,000 wat）は手数料ではない"""
+    assert (tip(thread_with_post, input_value=100_000 + MIN_FEE + delta) is not None) is valid
+    assert len(db.tips) == int(valid)
+
+
+def test_min_fee_rate_scales_with_vsize(proto, db):
+    """同じ手数料でも、vsize が 1 byte 大きければ手数料率が足りない"""
+    create_thread(proto)
+    body = tid4() + b"\x00hi"
+    big = ctx(to_scripts(stream(0x10, body)), input_value=MIN_FEE, vsize=VSIZE + 1)
+    assert proto.process_tx(big) is None
+    ok = ctx(to_scripts(stream(0x10, body)), input_value=MIN_FEE + 1_000, vsize=VSIZE + 1)
+    assert proto.process_tx(ok) == MessageType.THREAD_POST
+
+
+def test_low_fee_does_not_apply_message(proto, db):
+    """手数料率が低い Tx は、DB に何も残さない"""
+    create_thread(proto)
+    low = ctx(to_scripts(stream(0x10, tid4() + b"\x00hi")), input_value=MIN_FEE - 1)
+    assert proto.process_tx(low) is None
+    assert db.posts == []
+    assert proto.take_dirty_threads() == []
+
+
+def test_low_fee_thread_create_does_not_use_slot(proto, db):
+    """手数料率が低い THREAD_CREATE は、1ブロック64件の枠を使わない"""
+    low = ctx(to_scripts(stream(0x01, b"\x00t\nd")), height=H, txindex=1, input_value=MIN_FEE - 1)
+    assert proto.process_tx(low) is None
+    for i in range(MAX_THREADS_PER_BLOCK):
+        assert create_thread(proto, height=H, txindex=i + 2) == MessageType.THREAD_CREATE
+    assert len(db.threads) == MAX_THREADS_PER_BLOCK
+
+
+def test_fee_rate_checked_after_cheap_checks(proto):
+    """手数料率の判定も前Txの参照（RPC）が要るので、無効なメッセージでは行わない"""
+    c = ctx(to_scripts(stream(0x10, tid4() + b"\x00hi")), input_value=1)     # スレッドが無い
+    assert proto.process_tx(c) is None
+    assert c.resolve_prevout.calls == 0  # type: ignore[attr-defined]
+
+
+# ================================================================================
 # 共通（ヘッダ）
 # ================================================================================
 
@@ -669,11 +738,11 @@ def test_thread_post_spec_example(proto, db):
     create_thread(proto)
     data = bytes.fromhex("DEDE10010014" "0D59F800" "00" "E38193E38293E381ABE381A1E381AF")
     assert len(data) == 26
-    c = ctx([op_return(data)], extra=[(A, 900_000)])
+    c = ctx([op_return(data)], extra=[(A, 750_000)])
     assert proto.process_tx(c) == MessageType.THREAD_POST
     p = db.posts[0]
     assert (p["thread_id"], p["body"], p["author"]) == (TID, "こんにちは", A)
-    assert p["fee"] == 1_000_000 - 900_000
+    assert p["fee"] == 1_000_000 - 750_000
     assert proto.take_dirty_threads() == [TID]
     assert proto.take_dirty_threads() == []
 
@@ -759,11 +828,11 @@ def thread_with_post(proto, db):
 
 
 def tip(proto, stxid=b"\x49\xfc\xf7\x31", pay=(B, 100_000), author=A, comment=b"",
-        tid=TID, ver=b"\x00", after=()):
+        tid=TID, ver=b"\x00", after=(), input_value=1_000_000):
     body = tid4(tid) + stxid + ver + comment
     extra = ([pay] if pay else []) + list(after)
     return proto.process_tx(ctx(to_scripts(stream(0x11, body)), height=TIP_HEIGHT,
-                                author=author, extra=extra))
+                                author=author, extra=extra, input_value=input_value))
 
 
 def test_tip(thread_with_post, db):
@@ -781,7 +850,7 @@ def test_tip_with_comment(thread_with_post, db):
 
 def test_tip_change_after_recipient_ignored(thread_with_post, db):
     """vout k+1 以降は何であっても見ない"""
-    assert tip(thread_with_post, after=[(A, 5_000_000), (B, 1)]) is not None
+    assert tip(thread_with_post, after=[(A, 5_000_000), (B, 1)], input_value=10_000_000) is not None
     assert db.tips[0]["amount"] == 100_000
 
 

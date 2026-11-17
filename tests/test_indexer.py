@@ -18,6 +18,7 @@ from txobj import Txid
 
 OPRET = "6a0548656c6c6f"                         # OP_RETURN "Hello"
 P2PKH = "76a914" + "aa" * 20 + "88ac"
+TX_VSIZE = 250                                   # 偽の getblock が返す Tx の vsize
 
 
 def h(n: int, fork: str = "") -> str:
@@ -34,7 +35,7 @@ def tx(height: int, i: int, vout0: str | None = OPRET, coinbase: bool = False,
     vin = [{"coinbase": "00"}] if coinbase else [{"txid": "ab" * 32, "vout": 0}]
     vout = [{"value": 0.0, "scriptPubKey": {"hex": vout0}}] if vout0 is not None else []
     vout += [{"value": v, "scriptPubKey": {"hex": s}} for s, v in extra_vouts]
-    return {"txid": txid_hex(height, i), "vin": vin, "vout": vout}
+    return {"txid": txid_hex(height, i), "vin": vin, "vout": vout, "vsize": TX_VSIZE}
 
 
 # ---- 偽物 ----------------------------------------------------------------------
@@ -232,6 +233,7 @@ def test_build_context():
                          (b"\x00", 100_000_000)]
     assert c.inputs == [(Txid.fromhex("ab" * 32), 0)]
     assert c.resolve_prevout is resolver
+    assert c.vsize == TX_VSIZE      # 最低手数料率の判定に使う（getblock の vsize）
 
 
 def test_build_context_multisig_first():

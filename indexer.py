@@ -202,8 +202,9 @@ class Indexer:
         outputs = [(first, to_wat(vout[0]["value"]))]
         outputs += [(bytes.fromhex(o["scriptPubKey"]["hex"]), to_wat(o["value"])) for o in vout[1:]]
         inputs = [(Txid.fromhex(i["txid"]), i["vout"]) for i in vin]
+        # vsize は最低手数料率の判定に使う。無ければ KeyError で止まる（indexer ごとに判定が食い違うよりよい）
         return TxContext(height, txindex, Txid.fromhex(tx["txid"]), timestamp,
-                         outputs, inputs, resolver)
+                         outputs, inputs, resolver, int(tx["vsize"]))
 
     # ---- 失敗の記録 ----------------------------------------------------------
 
