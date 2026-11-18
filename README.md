@@ -1,6 +1,9 @@
 # DeAskMona
 
 Monacoin のブロックチェーンに記録する分散型掲示板です。
+
+![DeAskMona image logo](logos/logo_with_title.png)
+
 **プロトコル**（チェーンに記録するデータの仕様）と、その実装である **indexer**・**WebAPI**・**WebUI** をまとめています。
 
 Monacoin の掲示板サイト Askmona の停止（2026-10-22）を受けて、その代替として作っています。
