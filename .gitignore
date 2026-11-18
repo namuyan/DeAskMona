@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# テスト・型チェックのキャッシュ
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# indexer の DB（SQLite）。運用時に生成される
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# 環境変数（秘密情報）。サンプルは残す
+.env
+.env.*
+!.env.example
+
+# WebUI（Vite）
+webui/node_modules/
+webui/dist/
+webui/*.local
+
+# エディタ・OS
+.idea/
+.vscode/
+.DS_Store
