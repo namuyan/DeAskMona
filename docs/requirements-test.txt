@@ -7,3 +7,6 @@ pytest
 
 # FastAPI の TestClient が使う
 httpx2
+
+# 型チェック（mypy.ini）
+mypy

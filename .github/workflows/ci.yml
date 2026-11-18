@@ -38,6 +38,24 @@ jobs:
       - name: Unit tests
         run: python -m pytest tests -q
 
+  # 型チェック（設定は mypy.ini）。対象は tests/ やテストネット用のフォルダを除いた本体のモジュール
+  typing:
+    name: Type check (mypy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: docs/requirements*.txt
+      # fastapi や pydantic の型情報を読ませるため、テスト用の依存も入れる
+      - name: Install dependencies
+        run: python -m pip install -r docs/requirements-test.txt
+      - name: mypy
+        run: python -m mypy
+
   webui:
     name: WebUI
     runs-on: ubuntu-latest

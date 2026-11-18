@@ -52,7 +52,10 @@ class ScriptPubkey(bytes):
 
     @property
     def kind(self) -> str:
-        return self._classify(self)
+        kind = self._classify(self)
+        if kind is None:
+            raise ValueError(f"not a {type(self).__name__}")
+        return kind
 
     def __repr__(self) -> str:
         return f"{self.kind}:{self.hex()}"

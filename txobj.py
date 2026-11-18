@@ -1,5 +1,6 @@
 from lib import calc_compact_size
 from dataclasses import dataclass
+from typing import SupportsIndex, Union
 
 
 KEY_PAYLOAD = 32            # 33bytes key = prefix(1byte) + 32bytes of data
@@ -136,8 +137,12 @@ class Txid(bytes):
     def short_hex(self) -> str:
         return self.short.hex()
 
-    def hex(self, **_kwargs) -> str:
-        return bytes(self)[::-1].hex()
+    def hex(self, sep: Union[str, bytes, None] = None, bytes_per_sep: SupportsIndex = 1) -> str:
+        """HEXテキスト（逆順）。引数は bytes.hex と同じ"""
+        reversed_bytes = bytes(self)[::-1]
+        if sep is None:
+            return reversed_bytes.hex()
+        return reversed_bytes.hex(sep, bytes_per_sep)
 
     def __repr__(self) -> str:
         return 'TX:'+self.hex()
