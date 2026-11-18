@@ -1,0 +1,62 @@
+name: CI
+
+# push はすべてのブランチで、pull_request は master 向けだけで動かす。
+# テストネットや実機を使うテスト（test_c2/、test_d/、test_e/、test_scan/、test_sample/）は含めない。
+on:
+  push:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同じブランチで続けて push したら、古い実行は止める
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # tests/ は Python 3.10 以上が必要（str | None を使うため）。最古と最新で確かめる
+        python-version: ["3.10", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: docs/requirements*.txt
+      - name: Install dependencies
+        run: python -m pip install -r docs/requirements-test.txt
+      - name: Unit tests
+        run: python -m pytest tests -q
+
+  webui:
+    name: WebUI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: webui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: webui/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Type check
+        run: npm run typecheck
+      - name: Unit tests
+        run: npm test
+      - name: Build
+        run: npm run build
