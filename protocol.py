@@ -115,7 +115,8 @@ def _data_output_payload(script: bytes, is_first: bool) -> Optional[bytes]:
 
 
 def read_data_stream(scripts: Sequence[bytes], magic: int) -> Optional[tuple[Header, bytes, int]]:
-    """vout 0 から連続するデータ出力を連結し、Header + body_size で切る。
+    """vout 0 から連続するデータ出力を連結し、Header + body_size ちょうどで終わるか検査する。
+    連結した長さが Header + body_size を超える（余りがある）ときは無効。
     :returns: (header, body, データ出力の数) / 掲示板のTxでなければ None"""
     buf = bytearray()
     header: Optional[Header] = None
@@ -131,7 +132,9 @@ def read_data_stream(scripts: Sequence[bytes], magic: int) -> Optional[tuple[Hea
                 return None
             need = HEADER_SIZE + header.body_size
         if header is not None and len(buf) >= need:
-            # 余り（0x00埋め）は無視
+            if len(buf) > need:
+                # Header + body_size より後ろにデータがある（余り）ものは無効（仕様 2.2）
+                return None
             return header, bytes(buf[HEADER_SIZE:need]), used
     return None
 

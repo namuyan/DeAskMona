@@ -900,6 +900,7 @@ def test_broadcast_ok():
     signed_tx(struct.pack(">HBBH", MAGIC, 0x99, 1, 1) + b"x"),   # 未定義の message_type
     signed_tx(struct.pack(">HBBH", MAGIC, 0x10, 2, 1) + b"x"),   # 未来の proto_ver
     signed_tx(struct.pack(">HBBH", MAGIC, 0x10, 1, 363) + bytes(26)),   # body_size > 362
+    signed_tx(board_data() + b"\x00"),                          # Header + body_size より後ろにデータがある（余り）
     signed_tx(b"hello world"),                                  # 掲示板のデータではない
 ])
 def test_broadcast_rejected_before_rpc(tx):

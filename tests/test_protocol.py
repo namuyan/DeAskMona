@@ -52,13 +52,15 @@ def stream(mtype: int, body: bytes, magic: int = MAGIC, ver: int = 1,
 
 
 def to_scripts(data: bytes) -> list[bytes]:
-    """OP_RETURN（最大80）＋ 足りない分を32バイト単位のマルチシグ（0x00埋め）"""
-    scripts = [op_return(data[:80])]
-    rest = data[80:]
-    if rest:
-        rest += bytes(-len(rest) % 32)
-        for i in range(0, len(rest), 96):
-            scripts.append(multisig(rest[i:i + 96]))
+    """OP_RETURN（1〜80）＋ 残りを32バイト単位のマルチシグ。余りなくぴったり（仕様 2.2）"""
+    if len(data) <= 80:
+        return [op_return(data)]
+    k = -(-(len(data) - 80) // 32)          # マルチシグの鍵の数
+    first = len(data) - 32 * k              # OP_RETURN の長さ（49〜80）
+    scripts = [op_return(data[:first])]
+    rest = data[first:]
+    for i in range(0, len(rest), 96):
+        scripts.append(multisig(rest[i:i + 96]))
     return scripts
 
 
@@ -246,11 +248,27 @@ def test_stream_header_split_across_outputs():
     assert read_data_stream(scripts, MAGIC)[1] == data[6:]
 
 
-def test_stream_padding_ignored():
-    data = stream(0x10, b"x" * 20)                   # 26バイト
-    scripts = [op_return(data[:10]), multisig(data[10:] + b"\xff" * 16)]
-    header, body, used = read_data_stream(scripts, MAGIC)
-    assert body == b"x" * 20 and used == 2
+@pytest.mark.parametrize("fill", [0x00, 0xFF])
+def test_stream_trailing_data_rejected_multisig(fill):
+    """Header + body_size より後ろにデータがあるものは無効（仕様 2.2。0x00 埋めも不可）"""
+    data = stream(0x10, b"x" * 26)                   # 32バイト = ちょうど1鍵
+    assert read_data_stream([multisig(data)], MAGIC) is not None
+    assert read_data_stream([multisig(data + bytes([fill]) * 32)], MAGIC) is None      # 余りが1鍵ぶん
+    short = stream(0x10, b"x" * 20)                  # 26バイト
+    assert read_data_stream([op_return(short[:10]), multisig(short[10:] + bytes([fill]) * 16)], MAGIC) is None
+
+
+@pytest.mark.parametrize("pad", [b"\x00", b"\xff", b"x" * 20])
+def test_stream_trailing_data_rejected_opreturn(pad):
+    """OP_RETURN の末尾の余りも無効"""
+    data = stream(0x10, b"hi")
+    assert read_data_stream([op_return(data)], MAGIC) is not None
+    assert read_data_stream([op_return(data + pad)], MAGIC) is None
+
+
+def test_stream_trailing_data_rejected_header_in_first_output():
+    """body_size 0 の Header（6バイト）に余りが付く"""
+    assert read_data_stream([op_return(stream(0x10, b"") + b"\x00")], MAGIC) is None
 
 
 def test_stream_stops_at_length():

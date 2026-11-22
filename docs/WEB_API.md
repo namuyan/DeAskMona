@@ -330,7 +330,7 @@ API はこのサイトの UI のバックエンドなので、**プロトコル�
 | 1 | hex としてデコードでき、サイズが上限以内（10KB） | 422 / 400 |
 | 2 | `decode_binary_tx` で構造を解析できる | 400 |
 | 3 | すべての入力の scriptSig が P2PKH の署名済みの形（`ScriptSig.kind == "p2pkh"`）で、公開鍵が圧縮鍵（33バイト） | 400「署名されていません」／「非圧縮の公開鍵で署名された入力があります」 |
-| 4 | `protocol.read_data_stream` で、vout0 からのデータストリーム・magic・body_size が有効。proto_ver と message_type も定義済みのもの | 400 |
+| 4 | `protocol.read_data_stream` で、vout0 からのデータストリーム・magic・body_size が有効で、余り（Header＋body_size の後ろのデータ）が無いこと。proto_ver と message_type も定義済みのもの | 400 |
 
 - 非圧縮の公開鍵（65バイト）を拒否する理由：TX組み立ての手数料の見積もりは、署名後の scriptSig を最大108バイト（圧縮鍵）として計算する。非圧縮鍵（最大140バイト）では見積もりが実際のサイズより小さくなり、手数料率が最低（`REFERENCE.md` 第1章の最低手数料率）を下回って、indexer に無効とされることがある。送ると手数料と dust が無駄になるので、送る前に弾く。
 - 検査を通ったら `sendrawtransaction` で送信し、txid を返す。拒否された場合はノードの理由を `detail` に入れて 400。ノードに接続できなければ 503。
