@@ -29,7 +29,8 @@ def warn_if_old_sqlite() -> bool:
                 ".".join(map(str, RECOMMENDED_SQLITE)))
     return True
 
-SCHEMA_VERSION = 2     # v2: thread に height 列を追加（thread_id = height << 6 | 通番。仕様 v0.53）
+SCHEMA_VERSION = 3     # v2: thread に height 列を追加（thread_id = height << 6 | 通番。仕様 v0.53）
+                       # v3: block に vsize 列、fee_epoch テーブルを追加（手数料率の調整。仕様 v1.2）
 
 # 1スレッドの最大件数
 MAX_POSTS_PER_THREAD = 1000
@@ -38,9 +39,20 @@ MAX_POSTS_PER_THREAD = 1000
 _IN_CHUNK = 500
 
 _SCHEMA = """
+-- vsize: そのブロックで有効になった掲示板 Tx の vsize の合計（手数料率の調整の使用量。仕様 1.1）
 CREATE TABLE IF NOT EXISTS block (
     height     INTEGER NOT NULL,
     blockhash  BLOB    NOT NULL CHECK (length(blockhash) = 32),
+    vsize      INTEGER NOT NULL,
+    PRIMARY KEY (height)
+) WITHOUT ROWID;
+
+-- 手数料率の決定（仕様 1.1）。height は決定ブロック S（N の倍数）。fee_by_kb は S + L から有効。
+-- used_vsize は窓（S − N, S] の使用量（確認・表示用）
+CREATE TABLE IF NOT EXISTS fee_epoch (
+    height      INTEGER NOT NULL,
+    used_vsize  INTEGER NOT NULL,
+    fee_by_kb   INTEGER NOT NULL,
     PRIMARY KEY (height)
 ) WITHOUT ROWID;
 
@@ -293,11 +305,20 @@ class Database:
     # 主キー重複・CHECK 制約違反は例外にならず False を返す（その行は無視される）。
     # 同一メッセージ内の重複 key などメッセージ単位の検証は、DB に書く前に呼び出し側で行う。
 
-    def insert_block(self, height: int, blockhash: bytes) -> None:
+    def insert_block(self, height: int, blockhash: bytes, vsize: int) -> None:
+        """処理したブロック。vsize はそのブロックで有効になった掲示板 Tx の vsize の合計"""
         self._require_tx()
         self._conn.execute(
-            "INSERT INTO block (height, blockhash) VALUES (?, ?)",
-            (height, bytes(blockhash)),
+            "INSERT INTO block (height, blockhash, vsize) VALUES (?, ?, ?)",
+            (height, bytes(blockhash), vsize),
+        )
+
+    def insert_fee_epoch(self, height: int, used_vsize: int, fee_by_kb: int) -> None:
+        """手数料率の決定（決定ブロック height）。同じ高さが既にあれば例外（決定はブロックごとに1回）"""
+        self._require_tx()
+        self._conn.execute(
+            "INSERT INTO fee_epoch (height, used_vsize, fee_by_kb) VALUES (?, ?, ?)",
+            (height, used_vsize, fee_by_kb),
         )
 
     def insert_thread(self, thread_id: int, height: int, txindex: int, author: bytes, txid: bytes,
@@ -422,6 +443,7 @@ class Database:
         ]
 
         self._conn.execute("DELETE FROM block   WHERE height > ?", (height,))
+        self._conn.execute("DELETE FROM fee_epoch WHERE height > ?", (height,))
         self._conn.execute("DELETE FROM thread       WHERE height > ?", (height,))
         self._conn.execute("DELETE FROM thread_meta  WHERE height > ?", (height,))
         self._conn.execute("DELETE FROM post    WHERE height > ?", (height,))
@@ -446,6 +468,19 @@ class Database:
             "SELECT blockhash FROM block WHERE height = ?", (height,)
         ).fetchone()
         return row["blockhash"] if row else None
+
+    def sum_block_vsize(self, first: int, last: int) -> int:
+        """高さ first 以上 last 以下のブロックの vsize の合計。DB に無いブロック（読み始める高さより前）は 0"""
+        return self._conn.execute(
+            "SELECT COALESCE(SUM(vsize), 0) FROM block WHERE height BETWEEN ? AND ?", (first, last)
+        ).fetchone()[0]
+
+    def get_fee_epoch(self, at_or_before: int) -> Optional[sqlite3.Row]:
+        """高さ at_or_before 以下で最新の手数料率の決定（height, used_vsize, fee_by_kb）。無ければ None"""
+        return self._conn.execute(
+            "SELECT height, used_vsize, fee_by_kb FROM fee_epoch WHERE height <= ? "
+            "ORDER BY height DESC LIMIT 1", (at_or_before,)
+        ).fetchone()
 
     def thread_exists(self, thread_id: int) -> bool:
         return self._conn.execute(

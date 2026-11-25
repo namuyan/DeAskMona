@@ -90,7 +90,7 @@ def make_board_db(path):
     with Database(path) as w:
         with w.block_transaction():
             for h in range(H, H + 10):
-                w.insert_block(h, bytes([h % 256]) * 32)
+                w.insert_block(h, bytes([h % 256]) * 32, 0)
             assert w.insert_thread(T, H, 1, bytes(YANG), tx_n(1), "雑談スレ", "なんでも", T0)
             w.insert_thread_meta(T, H + 1, 1, tx_n(2), "tags", "雑談,初心者", T0)
             w.insert_thread_meta(T, H + 1, 1, tx_n(2), "homepage", "", T0)     # 削除済み
@@ -739,9 +739,9 @@ def test_thread_post_waiting_and_full(tmp_path):
     path = tmp_path / "w.db"
     with Database(path) as w:
         with w.block_transaction():
-            w.insert_block(H, bytes(32))
+            w.insert_block(H, bytes(32), 0)
             w.insert_thread(T, H, 1, bytes(YANG), tx_n(1), "t", "", T0)
-            w.insert_block(H + 1, bytes(32))
+            w.insert_block(H + 1, bytes(32), 0)
             w.insert_thread(T2, H + 1, 1, bytes(YANG), tx_n(2), "t2", "", T0)
             for i in range(MAX_POSTS_PER_THREAD):
                 w.insert_post(T, H + 1, 10 + i, tx_n(100 + i), bytes(RADEO), "x", 0, T0)
@@ -1020,7 +1020,7 @@ DUP_NEW = Txid.fromhex("deadbeef" + "02" * 28)      # 後のレス
 def add_dup_posts(db_path, old_author: Address, new_author: Address) -> None:
     with Database(db_path) as w:
         with w.block_transaction():
-            w.insert_block(H + 10, bytes(32))
+            w.insert_block(H + 10, bytes(32), 0)
             assert w.insert_post(T, H + 10, 1, DUP_OLD, bytes(old_author), "先", 0, T0)
             assert w.insert_post(T, H + 10, 2, DUP_NEW, bytes(new_author), "後", 0, T0)
             w.update_thread_pos([T])

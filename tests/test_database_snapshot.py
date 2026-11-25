@@ -10,7 +10,7 @@ from database import Database
 
 def add_block(w: Database, height: int, thread: bool = False) -> None:
     with w.block_transaction():
-        w.insert_block(height, bytes([height % 256]) * 32)
+        w.insert_block(height, bytes([height % 256]) * 32, 0)
         if thread:
             assert w.insert_thread(height, height, 1, b"\x01" * 25, bytes([height % 256]) * 32, f"t{height}", "", 0)
 

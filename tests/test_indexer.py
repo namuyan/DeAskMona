@@ -13,7 +13,8 @@ import pytest
 import indexer
 from indexer import Indexer, to_wat, _make_resolver, _env_int
 from database import Database
-from protocol import MessageType, Protocol
+from protocol import FEE_EPOCH_BLOCKS, MessageType, Protocol
+from transaction import MINIMUM_FEE_BY_KB
 from txobj import Txid
 
 OPRET = "6a0548656c6c6f"                         # OP_RETURN "Hello"
@@ -78,6 +79,8 @@ class FakeChain:
 class FakeDB:
     def __init__(self):
         self.blocks = {}
+        self.vsizes = {}
+        self.fee_epochs = {}        # height -> (used_vsize, fee_by_kb)
         self.in_tx = False
         self.rollbacks = []
         self.thread_pos_calls = []
@@ -86,19 +89,35 @@ class FakeDB:
     @contextmanager
     def block_transaction(self):
         assert not self.in_tx
-        snapshot = dict(self.blocks)
+        snapshot = (dict(self.blocks), dict(self.vsizes), dict(self.fee_epochs))
         self.in_tx = True
         try:
             yield self
         except BaseException:
-            self.blocks = snapshot
+            self.blocks, self.vsizes, self.fee_epochs = snapshot
             raise
         finally:
             self.in_tx = False
 
-    def insert_block(self, height, blockhash):
+    def insert_block(self, height, blockhash, vsize):
         assert self.in_tx and height not in self.blocks
         self.blocks[height] = blockhash
+        self.vsizes[height] = vsize
+
+    def sum_block_vsize(self, first, last):
+        return sum(v for h, v in self.vsizes.items() if first <= h <= last)
+
+    def get_fee_epoch(self, at_or_before):
+        hs = [h for h in self.fee_epochs if h <= at_or_before]
+        if not hs:
+            return None
+        n = max(hs)
+        used, rate = self.fee_epochs[n]
+        return {"height": n, "used_vsize": used, "fee_by_kb": rate}
+
+    def insert_fee_epoch(self, height, used_vsize, fee_by_kb):
+        assert self.in_tx and height not in self.fee_epochs
+        self.fee_epochs[height] = (used_vsize, fee_by_kb)
 
     def get_latest_block(self):
         if not self.blocks:
@@ -113,6 +132,8 @@ class FakeDB:
         assert self.in_tx
         self.rollbacks.append(height)
         self.blocks = {k: v for k, v in self.blocks.items() if k <= height}
+        self.vsizes = {k: v for k, v in self.vsizes.items() if k <= height}
+        self.fee_epochs = {k: v for k, v in self.fee_epochs.items() if k <= height}
 
     def update_thread_pos(self, ids):
         assert self.in_tx
@@ -124,13 +145,25 @@ class FakeProtocol:
     def __init__(self, result=None, dirty=()):
         self.seen = []
         self.dirty_threads = set()
+        self.block_vsize = 0
         self._result = result
         self._dirty = set(dirty)
+
+    def reset_block(self):
+        self.dirty_threads.clear()
+        self.block_vsize = 0
 
     def process_tx(self, ctx):
         self.seen.append(ctx)
         self.dirty_threads |= self._dirty
+        if self._result is not None:
+            self.block_vsize += ctx.vsize
         return self._result
+
+    def take_block_vsize(self):
+        v = self.block_vsize
+        self.block_vsize = 0
+        return v
 
     def take_dirty_threads(self):
         ids = sorted(self.dirty_threads)
@@ -254,6 +287,25 @@ def test_build_context_skips(t):
 # ================================================================================
 # sync
 # ================================================================================
+
+
+def test_sync_records_block_vsize_and_fee_epoch(chain):
+    """有効な Tx の vsize をブロックごとに記録し、決定ブロックで手数料率を決める（仕様 1.1）"""
+    n = FEE_EPOCH_BLOCKS
+    chain(FakeChain(n - 2, n + 1, txs_per_block=3))      # coinbase ＋ 掲示板の Tx 2件
+    db = FakeDB()
+    make_indexer(db, FakeProtocol(result=MessageType.THREAD_POST), start_height=n - 2).sync()
+    assert db.vsizes == {h: 2 * TX_VSIZE for h in range(n - 2, n + 2)}
+    assert db.fee_epochs == {n: (3 * 2 * TX_VSIZE, MINIMUM_FEE_BY_KB)}     # 窓 (0, n] のうち DB にある3ブロック
+
+
+def test_sync_invalid_txs_not_counted(chain):
+    chain(FakeChain(1, 2, txs_per_block=3))
+    db = FakeDB()
+    make_indexer(db, FakeProtocol(result=None), start_height=1).sync()
+    assert db.vsizes == {1: 0, 2: 0}
+    assert db.fee_epochs == {}
+
 
 def test_sync_from_empty(chain):
     c = chain(FakeChain(100, 103))

@@ -4,8 +4,11 @@ indexer.py から1Txずつ process_tx() に渡す。
 * 無効なTxは黙って無視する（例外にしない）。
 * 例外はインフラ側の問題（RPC失敗など）のときだけ。呼び出し側がブロック単位でROLLBACKして再試行する。
 * author と fee は RPC（前Txの参照）が必要なので、安い検証を先に済ませてから遅延評価する。
-* 手数料率が MINIMUM_FEE_BY_KB を下回る Tx は、種別を問わず無効。投稿者を求める _sender() で判定する
-  （全ハンドラが、安い検証の後に _sender() を呼ぶ）。
+* 手数料率が、そのブロックで要求される fee_by_kb を下回る Tx は、種別を問わず無効。投稿者を求める
+  _sender() で判定する（全ハンドラが、安い検証の後に _sender() を呼ぶ）。
+* 要求される fee_by_kb は、掲示板の利用量に応じてエポック（960ブロック）ごとに決まる（仕様 1.1）。
+  有効になった Tx の vsize をブロックごとに数え（take_block_vsize()）、決定ブロックで
+  apply_fee_decision() が次の値を決める。どちらも indexer がブロックのトランザクションの中で呼ぶ。
 """
 from __future__ import annotations
 
@@ -39,6 +42,12 @@ THREAD_ID_SHIFT = 6                 # thread_id = height << 6 | ブロック内�
 MAX_THREADS_PER_BLOCK = 1 << THREAD_ID_SHIFT        # 1ブロックで有効な THREAD_CREATE は64件まで
 MAX_THREAD_HEIGHT = (1 << (32 - THREAD_ID_SHIFT)) - 1   # thread_id（uint32）で表せる最大の高さ
 MAX_DECODED_SIZE = 8192
+# 手数料率の調整（仕様 1.1）。メインネットとテストネットで同じ値
+FEE_EPOCH_BLOCKS = 960              # N：エポックの長さ。決定ブロックは高さが N の倍数のブロック
+FEE_APPLY_DELAY = 50                # L：決定ブロック S の決定値は S + L から有効
+FEE_UP_VBYTES = 600_000             # X：窓の使用量がこれを超えると 10% 上げる
+FEE_DOWN_VBYTES = 300_000           # Y：窓の使用量がこれを下回ると 10% 下げる
+MAXIMUM_FEE_BY_KB = MINIMUM_FEE_BY_KB * 100     # 上限（下限は transaction.MINIMUM_FEE_BY_KB）
 TITLE_MAX = 96
 KEY_MAX = 252
 # 投稿者として認める scriptPubKey の形式（仕様 第1章）。
@@ -80,6 +89,65 @@ def make_thread_id(height: int, index: int) -> int:
 def thread_height(thread_id: int) -> int:
     """スレッドが作成されたブロックの高さ"""
     return thread_id >> THREAD_ID_SHIFT
+
+
+# ---- 手数料率の調整（仕様 1.1） ----------------------------------------------------
+
+def next_fee_by_kb(prev: int, used_vsize: int) -> int:
+    """決定ブロックでの新しい手数料率（wat/kB）。prev はひとつ前の決定値、used_vsize は窓の使用量。
+    整数の切り捨てだけを使う（indexer ごとに結果が食い違わないように）"""
+    if used_vsize > FEE_UP_VBYTES:
+        rate = prev * 11 // 10
+    elif used_vsize < FEE_DOWN_VBYTES:
+        rate = prev * 9 // 10
+    else:
+        rate = prev
+    if rate < MINIMUM_FEE_BY_KB:
+        return MINIMUM_FEE_BY_KB
+    if rate > MAXIMUM_FEE_BY_KB:
+        return MAXIMUM_FEE_BY_KB
+    return rate
+
+
+def is_fee_decision_height(height: int) -> bool:
+    """決定ブロック（高さが FEE_EPOCH_BLOCKS の倍数）か"""
+    return height % FEE_EPOCH_BLOCKS == 0
+
+
+def last_fee_decision_height(height: int) -> int:
+    """height 以下で最大の決定ブロックの高さ"""
+    return height - height % FEE_EPOCH_BLOCKS
+
+
+def fee_by_kb_at(db: Database, height: int) -> int:
+    """高さ height のブロックで要求される手数料率 = S + L <= height を満たす最大の決定ブロック S の決定値。
+    該当する決定が DB に無ければ（読み始める高さより前など）MINIMUM_FEE_BY_KB"""
+    row = db.get_fee_epoch(height - FEE_APPLY_DELAY)
+    if row is None:
+        return MINIMUM_FEE_BY_KB
+    return int(row["fee_by_kb"])
+
+
+@dataclass(frozen=True)
+class FeeDecision:
+    height: int         # 決定ブロック S
+    used_vsize: int     # 窓（S − N, S] の使用量
+    prev: int           # ひとつ前の決定値
+    fee_by_kb: int      # 新しい決定値（S + L から有効）
+
+
+def apply_fee_decision(db: Database, height: int) -> Optional[FeeDecision]:
+    """height が決定ブロックなら、窓の使用量から次の手数料率を決めて DB に記録する。
+    ブロックの使用量（insert_block() の vsize）を書いた後、同じ block_transaction の中で呼ぶ。
+    決定ブロックでなければ None"""
+    if not is_fee_decision_height(height):
+        return None
+    used = db.sum_block_vsize(height - FEE_EPOCH_BLOCKS + 1, height)
+    prev_row = db.get_fee_epoch(height - 1)
+    prev = MINIMUM_FEE_BY_KB if prev_row is None else int(prev_row["fee_by_kb"])
+    rate = next_fee_by_kb(prev, used)
+    db.insert_fee_epoch(height, used, rate)
+    return FeeDecision(height, used, prev, rate)
 
 
 # ---- データストリーム（第2章） ---------------------------------------------------
@@ -222,10 +290,9 @@ class TxContext:
         return sum(self.prevout(i)[1] for i in range(len(self.inputs))) \
             - sum(amount for _, amount in self.outputs)
 
-    @cached_property
-    def fee_rate_ok(self) -> bool:
-        """手数料率が MINIMUM_FEE_BY_KB（wat/kB）以上か（仕様 第1章）。割り算をせず整数だけで比べる"""
-        return self.fee * 1000 >= MINIMUM_FEE_BY_KB * self.vsize
+    def fee_rate_ok(self, required_fee_by_kb: int) -> bool:
+        """手数料率が required_fee_by_kb（wat/kB）以上か（仕様 第1章）。割り算をせず整数だけで比べる"""
+        return self.fee * 1000 >= required_fee_by_kb * self.vsize
 
 
 # ---- メッセージ処理 --------------------------------------------------------------
@@ -236,6 +303,9 @@ class Protocol:
         self.db = db
         self.magic = magic
         self.dirty_threads: set[int] = set()    # last_pos の再計算が必要なスレッド
+        self.block_vsize = 0                    # このブロックで有効になった Tx の vsize の合計
+        self._fee_height: Optional[int] = None  # required_fee_by_kb() の結果を覚えている高さ
+        self._fee_by_kb = MINIMUM_FEE_BY_KB
         self._handlers: dict[MessageType, Handler] = {
             MessageType.THREAD_CREATE: self._thread_create,
             MessageType.THREAD_META: self._thread_meta,
@@ -244,11 +314,18 @@ class Protocol:
             MessageType.PROFILE_META: self._profile_meta,
         }
 
-    @staticmethod
-    def _sender(ctx: TxContext) -> Optional[bytes]:
-        """投稿者。最低手数料率を下回る Tx と、投稿者の形式が無効な Tx は None（無効）。
+    def required_fee_by_kb(self, height: int) -> int:
+        """高さ height で要求される手数料率（仕様 1.1）。同じ高さの間は DB を読み直さない
+        （決定値は、適用より L ブロック前に DB に書かれていて、ブロックの処理中には変わらない）"""
+        if self._fee_height != height:
+            self._fee_by_kb = fee_by_kb_at(self.db, height)
+            self._fee_height = height
+        return self._fee_by_kb
+
+    def _sender(self, ctx: TxContext) -> Optional[bytes]:
+        """投稿者。手数料率が要求値を下回る Tx と、投稿者の形式が無効な Tx は None（無効）。
         どちらも前Txの参照（RPC）が要るので、各ハンドラは安い検証を済ませてから呼ぶ"""
-        if not ctx.fee_rate_ok:
+        if not ctx.fee_rate_ok(self.required_fee_by_kb(ctx.height)):
             return None
         return ctx.author
 
@@ -257,6 +334,18 @@ class Protocol:
         ids = sorted(self.dirty_threads)
         self.dirty_threads.clear()
         return ids
+
+    def take_block_vsize(self) -> int:
+        """このブロックで有効になった Tx の vsize の合計を返し、0 に戻す（ブロックの処理の最後に呼ぶ）"""
+        v = self.block_vsize
+        self.block_vsize = 0
+        return v
+
+    def reset_block(self) -> None:
+        """ブロックの処理をやり直す前に、途中まで数えた状態を捨てる"""
+        self.dirty_threads.clear()
+        self.block_vsize = 0
+        self._fee_height = None
 
     def process_tx(self, ctx: TxContext) -> Optional[MessageType]:
         """Txを検証してDBへ反映。反映したら message_type、無効・対象外なら None。
@@ -274,6 +363,7 @@ class Protocol:
         handle = self._handlers[mtype]
         if handle(ctx, body, n_data):
             log.debug("applied %s %r", mtype.name, ctx.txid)
+            self.block_vsize += ctx.vsize   # 手数料率の調整の使用量（仕様 1.1）は有効な Tx だけ数える
             return mtype
         return None
 
@@ -396,6 +486,17 @@ __all__ = [
     'Protocol',
     'TxContext',
     'PrevoutResolver',
+    'FEE_EPOCH_BLOCKS',
+    'FEE_APPLY_DELAY',
+    'FEE_UP_VBYTES',
+    'FEE_DOWN_VBYTES',
+    'MAXIMUM_FEE_BY_KB',
+    'FeeDecision',
+    'next_fee_by_kb',
+    'is_fee_decision_height',
+    'last_fee_decision_height',
+    'fee_by_kb_at',
+    'apply_fee_decision',
     'AUTHOR_KINDS',
     'THREAD_ID_SHIFT',
     'MAX_THREADS_PER_BLOCK',

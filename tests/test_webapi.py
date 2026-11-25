@@ -380,7 +380,7 @@ def test_get_db_reads_one_snapshot(db_path):
         assert db.get_latest_block()["height"] == H + 9
         with Database(db_path) as w:                    # indexer が次のブロックを書いた
             with w.block_transaction():
-                w.insert_block(H + 10, bytes(32))
+                w.insert_block(H + 10, bytes(32), 0)
         assert db.get_latest_block()["height"] == H + 9  # 同じリクエストの中では変わらない
     finally:
         gen.close()
