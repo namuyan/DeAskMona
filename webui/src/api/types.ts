@@ -35,7 +35,22 @@ export interface InfoResponse {
   k: number;
   max_posts: number;
   dust: Wat;
-  min_fee_by_kb: Wat;
+  min_fee_by_kb: Wat;       // 手数料率の下限（wat/kB）。いま要求される値は fee.fee_by_kb
+  fee: FeeInfo | null;      // 手数料率の状態。indexer がまだ1ブロックも処理していなければ null
+}
+
+// 手数料率の調整（REFERENCE.md 1.1、WEB_API.md 4.1）。height は InfoResponse.height
+export interface FeeInfo {
+  fee_by_kb: Wat;           // 次のブロック（height + 1）で要求される値
+  next_fee_by_kb: Wat;      // 次に適用される値（next_fee_fixed が false なら予想）
+  next_fee_fixed: boolean;  // true：決定済みで適用待ち
+  next_fee_from: number;    // next_fee_by_kb が適用される最初の高さ
+  next_fee_in: number;      // 現在の値が続く残りのブロック数
+  epoch_end: number;        // 次の決定ブロック
+  epoch_used_vsize: number; // 現在の窓の使用量（混雑度の目安は ÷ up_vbytes）
+  up_vbytes: number;
+  down_vbytes: number;
+  max_fee_by_kb: Wat;
 }
 
 export interface ThreadSummary {
@@ -152,6 +167,7 @@ export interface BuildResponse {
   total_cost: Wat;
   change: Wat;              // お釣り。0 ならお釣りの出力が無い（端数は fee に含まれる）
   inputs_used: number;
+  fee_by_kb: Wat;           // 組み立てに使った手数料率（wat/kB）
 }
 
 export interface BroadcastResponse {

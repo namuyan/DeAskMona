@@ -558,10 +558,10 @@ def apply(db_path, res: core.BuildResponse, sender: Address, values: list[int],
     return mtype
 
 
-def test_build_thread_create(db_path):
+def test_build_thread_create(db_path, db):
     req = core.ThreadCreateRequest(address=YANG.encode(), utxos=utxos(COIN),
                                    title="新スレ", description="説明\n2行目")
-    res = core.build_thread_create(CFG, req, node_for(req))
+    res = core.build_thread_create(db, CFG, req, node_for(req))
     assert apply(db_path, res, YANG, [COIN], height=H + 20) == MessageType.THREAD_CREATE
     with Database(db_path, readonly=True) as d:
         t = d.get_thread((H + 20) << 6)
@@ -619,7 +619,7 @@ def test_build_profile_meta(db_path, db):
     profile = {"name": "やん", "bio": "よろしく\nね", "icon": "🐈", "url1": "https://example.com/a?b=c",
                "url2": ""}
     req = core.ProfileMetaRequest(address=YANG.encode(), utxos=utxos(COIN), profile=profile)
-    res = core.build_profile_meta(CFG, req, node_for(req))
+    res = core.build_profile_meta(db, CFG, req, node_for(req))
     assert apply(db_path, res, YANG, [COIN], height=H + 20) == MessageType.PROFILE_META
     assert core.get_user(db, YANG.encode()).profile == {
         "name": "やん", "bio": "よろしく\nね", "icon": "🐈", "url1": "https://example.com/a?b=c"}
@@ -694,14 +694,14 @@ def err(fn, *args) -> int:
     ("t", "\ud800"),                          # UTF-8 にできない
     ("t", "あ" * 120),                        # データ長が 368 を超える
 ])
-def test_thread_create_invalid(title, desc):
+def test_thread_create_invalid(title, desc, db):
     req = core.ThreadCreateRequest(address=YANG.encode(), utxos=utxos(COIN), title=title, description=desc)
-    assert err(core.build_thread_create, CFG, req, node_for(req)) == 400
+    assert err(core.build_thread_create, db, CFG, req, node_for(req)) == 400
 
 
-def test_thread_create_title_limits():
+def test_thread_create_title_limits(db):
     ok = core.ThreadCreateRequest(address=YANG.encode(), utxos=utxos(COIN), title="あ" * 30, description="")
-    assert core.build_thread_create(CFG, ok, node_for(ok)).data_size == 6 + 1 + 90 + 1
+    assert core.build_thread_create(db, CFG, ok, node_for(ok)).data_size == 6 + 1 + 90 + 1
 
 
 @pytest.mark.parametrize("address, meta, status", [
@@ -778,15 +778,15 @@ def test_thread_tipping_invalid(db, address, thread_id, stxid, amount, status):
     {"url1": "https://example.com/\"onmouseover"},
     {"bio": "制御\x1b文字"},
 ])
-def test_profile_invalid(profile):
+def test_profile_invalid(profile, db):
     req = core.ProfileMetaRequest(address=YANG.encode(), utxos=utxos(COIN), profile=profile)
-    assert err(core.build_profile_meta, CFG, req, node_for(req)) == 400
+    assert err(core.build_profile_meta, db, CFG, req, node_for(req)) == 400
 
 
-def test_profile_empty_values_delete_any_key():
+def test_profile_empty_values_delete_any_key(db):
     req = core.ProfileMetaRequest(address=YANG.encode(), utxos=utxos(COIN),
                                   profile={k: "" for k in core.PROFILE_KEYS})
-    core.build_profile_meta(CFG, req, node_for(req))
+    core.build_profile_meta(db, CFG, req, node_for(req))
 
 
 @pytest.mark.parametrize("url, ok", [
@@ -869,6 +869,8 @@ class FakeRpc:
             if not isinstance(h, int) or not 0 <= h <= self.tip:
                 raise RuntimeError({"code": -8, "message": "Block height out of range"})
             return self.hash(h)
+        if method == "gettxout":
+            return None         # 入力の金額は引けない（broadcast の手数料率の検査は行わない）
         if method == "getrawtransaction":
             if params[0] in self.known:
                 return "0100000000"
@@ -882,13 +884,17 @@ class FakeRpc:
         """sendrawtransaction の呼び出しだけ"""
         return [c for c in self.calls if c[0] == "sendrawtransaction"]
 
+    def calls_without_utxo(self) -> list[tuple[str, list[object]]]:
+        """gettxout（手数料率の検査のための入力の照会）を除いた呼び出し"""
+        return [c for c in self.calls if c[0] != "gettxout"]
 
-def test_broadcast_ok():
+
+def test_broadcast_ok(db):
     rpc = FakeRpc()
     tx = signed_tx(board_data())
-    r = core.broadcast(CFG, core.BroadcastRequest(signed_tx=tx.upper()), rpc)
+    r = core.broadcast(db, CFG, core.BroadcastRequest(signed_tx=tx.upper()), rpc)
     assert r.txid == "ab" * 32
-    assert rpc.calls == [("sendrawtransaction", [tx])]
+    assert rpc.calls_without_utxo() == [("sendrawtransaction", [tx])]
 
 
 @pytest.mark.parametrize("tx", [
@@ -903,10 +909,10 @@ def test_broadcast_ok():
     signed_tx(board_data() + b"\x00"),                          # Header + body_size より後ろにデータがある（余り）
     signed_tx(b"hello world"),                                  # 掲示板のデータではない
 ])
-def test_broadcast_rejected_before_rpc(tx):
+def test_broadcast_rejected_before_rpc(tx, db):
     rpc = FakeRpc()
     with pytest.raises(core.ApiError) as e:
-        core.broadcast(CFG, core.BroadcastRequest(signed_tx=tx), rpc)
+        core.broadcast(db, CFG, core.BroadcastRequest(signed_tx=tx), rpc)
     assert e.value.status == 400
     assert rpc.calls == []
 
@@ -915,25 +921,25 @@ def test_broadcast_rejected_before_rpc(tx):
     [UNCOMPRESSED_SCRIPT],
     [SIGNED_SCRIPT, UNCOMPRESSED_SCRIPT],        # 1つでも非圧縮なら拒否する
 ])
-def test_broadcast_rejects_uncompressed_pubkey(scripts):
+def test_broadcast_rejects_uncompressed_pubkey(scripts, db):
     """非圧縮の公開鍵は、手数料の見積もりが足りず最低手数料率を下回りうるので、ノードに送らない"""
     inputs = [(tx_n(i + 1), 0, sig, COIN) for i, sig in enumerate(scripts)]
     tx = build_unsigned_tx(inputs, YANG, board_data()).binary.hex()
     rpc = FakeRpc()
     with pytest.raises(core.ApiError) as e:
-        core.broadcast(CFG, core.BroadcastRequest(signed_tx=tx), rpc)
+        core.broadcast(db, CFG, core.BroadcastRequest(signed_tx=tx), rpc)
     assert e.value.status == 400
     assert "非圧縮" in e.value.detail
     assert rpc.calls == []
 
 
-def test_broadcast_accepts_compressed_pubkeys():
+def test_broadcast_accepts_compressed_pubkeys(db):
     """圧縮鍵（02／03 で始まる33バイト）の入力は、複数あっても送る"""
     other = ScriptSig(bytes([len(FAKE_SIG)]) + FAKE_SIG + bytes([33]) + b"\x03" + bytes(32))
     inputs = [(tx_n(1), 0, SIGNED_SCRIPT, COIN), (tx_n(2), 0, other, COIN)]
     tx = build_unsigned_tx(inputs, YANG, board_data()).binary.hex()
     rpc = FakeRpc()
-    assert core.broadcast(CFG, core.BroadcastRequest(signed_tx=tx), rpc).txid == "ab" * 32
+    assert core.broadcast(db, CFG, core.BroadcastRequest(signed_tx=tx), rpc).txid == "ab" * 32
 
 
 def test_broadcast_too_large():
@@ -941,17 +947,17 @@ def test_broadcast_too_large():
         core.BroadcastRequest(signed_tx="00" * (core.MAX_SIGNED_TX_BYTES + 1))
 
 
-def test_broadcast_node_rejects():
+def test_broadcast_node_rejects(db):
     rpc = FakeRpc(exc=RuntimeError({"code": -26, "message": "min relay fee not met"}))
     with pytest.raises(core.ApiError) as e:
-        core.broadcast(CFG, core.BroadcastRequest(signed_tx=signed_tx(board_data())), rpc)
+        core.broadcast(db, CFG, core.BroadcastRequest(signed_tx=signed_tx(board_data())), rpc)
     assert e.value.status == 400 and "min relay fee not met" in e.value.detail
 
 
-def test_broadcast_node_unreachable():
+def test_broadcast_node_unreachable(db):
     rpc = FakeRpc(exc=ConnectionError("refused"))
     with pytest.raises(core.ApiError) as e:
-        core.broadcast(CFG, core.BroadcastRequest(signed_tx=signed_tx(board_data())), rpc)
+        core.broadcast(db, CFG, core.BroadcastRequest(signed_tx=signed_tx(board_data())), rpc)
     assert e.value.status == 503
 
 
@@ -970,28 +976,28 @@ def test_txid_of_raw():
     "Transaction already in block chain",               # 承認済みで、出力が残っている（r3）
     "txn-already-in-mempool",
 ])
-def test_broadcast_rejected_but_known_is_success(message):
+def test_broadcast_rejected_but_known_is_success(message, db):
     tx = signed_tx(board_data())
     txid = core.txid_of_raw(bytes.fromhex(tx))
     rpc = FakeRpc(exc=RuntimeError({"code": -25, "message": message}), known={txid})
-    r = core.broadcast(CFG, core.BroadcastRequest(signed_tx=tx), rpc)
+    r = core.broadcast(db, CFG, core.BroadcastRequest(signed_tx=tx), rpc)
     assert r.txid == txid
-    assert rpc.calls == [("sendrawtransaction", [tx]), ("getrawtransaction", [txid, False])]
+    assert rpc.calls_without_utxo() == [("sendrawtransaction", [tx]), ("getrawtransaction", [txid, False])]
 
 
-def test_broadcast_rejected_and_unknown_is_400():
+def test_broadcast_rejected_and_unknown_is_400(db):
     """入力を別の Tx に使われた（r5）：ノードにその txid は無いので、拒否の理由をそのまま返す"""
     tx = signed_tx(board_data())
     rpc = FakeRpc(exc=MISSING, known={"cd" * 32})
     with pytest.raises(core.ApiError) as e:
-        core.broadcast(CFG, core.BroadcastRequest(signed_tx=tx), rpc)
+        core.broadcast(db, CFG, core.BroadcastRequest(signed_tx=tx), rpc)
     assert e.value.status == 400 and e.value.detail == "ノードが拒否しました: bad-txns-inputs-missingorspent"
-    assert [m for m, _ in rpc.calls] == ["sendrawtransaction", "getrawtransaction"]
+    assert [m for m, _ in rpc.calls_without_utxo()] == ["sendrawtransaction", "getrawtransaction"]
 
 
 @pytest.mark.parametrize("lookup_error", [ConnectionError("refused"), RuntimeError({"code": -1, "message": "x"}),
                                           None])
-def test_broadcast_lookup_failure_keeps_rejection(lookup_error):
+def test_broadcast_lookup_failure_keeps_rejection(lookup_error, db):
     """照会に失敗した（または変な値が返った）ら、元の拒否（400）を返す"""
     tx = signed_tx(board_data())
 
@@ -1003,7 +1009,7 @@ def test_broadcast_lookup_failure_keeps_rejection(lookup_error):
         raise lookup_error
 
     with pytest.raises(core.ApiError) as e:
-        core.broadcast(CFG, core.BroadcastRequest(signed_tx=tx), rpc)
+        core.broadcast(db, CFG, core.BroadcastRequest(signed_tx=tx), rpc)
     assert e.value.status == 400 and "missingorspent" in e.value.detail
 
 

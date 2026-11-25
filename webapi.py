@@ -228,8 +228,8 @@ def create_app(db_path: Union[str, Path], config: core.ApiConfig,
     # ---- TX組み立て（状態を変えない。未署名Txを返す。同期していなければ 503） ----
 
     @app.post(f"{API}/tx/build/thread_create", response_model=core.BuildResponse, dependencies=Synced)
-    def build_thread_create(req: core.ThreadCreateRequest) -> core.BuildResponse:
-        return core.build_thread_create(config, req, rpc)
+    def build_thread_create(db: Db, req: core.ThreadCreateRequest) -> core.BuildResponse:
+        return core.build_thread_create(db, config, req, rpc)
 
     @app.post(f"{API}/tx/build/thread_meta", response_model=core.BuildResponse, dependencies=Synced)
     def build_thread_meta(db: Db, req: core.ThreadMetaRequest) -> core.BuildResponse:
@@ -244,8 +244,8 @@ def create_app(db_path: Union[str, Path], config: core.ApiConfig,
         return core.build_thread_tipping(db, config, req, rpc)
 
     @app.post(f"{API}/tx/build/profile_meta", response_model=core.BuildResponse, dependencies=Synced)
-    def build_profile_meta(req: core.ProfileMetaRequest) -> core.BuildResponse:
-        return core.build_profile_meta(config, req, rpc)
+    def build_profile_meta(db: Db, req: core.ProfileMetaRequest) -> core.BuildResponse:
+        return core.build_profile_meta(db, config, req, rpc)
 
     # ---- スレッド作成の結果（自分の送った THREAD_CREATE が有効になったか） ----
 
@@ -256,8 +256,8 @@ def create_app(db_path: Union[str, Path], config: core.ApiConfig,
     # ---- 送信（同期の状態は問わない） ----
 
     @app.post(f"{API}/tx/broadcast", response_model=core.BroadcastResponse)
-    def broadcast(req: core.BroadcastRequest) -> core.BroadcastResponse:
-        r = core.broadcast(config, req, rpc)
+    def broadcast(db: Db, req: core.BroadcastRequest) -> core.BroadcastResponse:
+        r = core.broadcast(db, config, req, rpc)
         # 送った Tx を未承認の予告（/pending）にすぐ載せる。裏のスレッドの確認（5秒ごと）を待つと、
         # /sign から戻ったページの最初の /pending に間に合わず、/info の pending_rev の変化（クライアントは
         # 60秒ごとに確認）まで出なかった（層E の E2、2026-11-11）。読み直しの失敗は送信の結果に関係させない

@@ -25,7 +25,7 @@ const req: SignRequest = {
 };
 
 const buildRes: BuildResponse = {
-  unsigned_tx: UNSIGNED, data_size: 26, fee: 300_000, dust_total: 0, tip_amount: 0, total_cost: 300_000, change: 1_000_000, inputs_used: 2,
+  unsigned_tx: UNSIGNED, data_size: 26, fee: 300_000, dust_total: 0, tip_amount: 0, total_cost: 300_000, change: 1_000_000, inputs_used: 2, fee_by_kb: 1_000_000,
 };
 
 const httpFail = (status: number, message: string) => new ApiFailure({ kind: "http", status, message });

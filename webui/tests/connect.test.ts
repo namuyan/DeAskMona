@@ -71,7 +71,7 @@ describe("runSign の接続", () => {
     kind: "profile_meta", params: { profile: { name: "E2" } }, returnTo: "/", createdAt: 0, summary: "プロフィール",
   };
   const build: BuildResponse = {
-    unsigned_tx: "00", data_size: 1, fee: 1, dust_total: 0, tip_amount: 0, total_cost: 1, change: 1_000_000, inputs_used: 1,
+    unsigned_tx: "00", data_size: 1, fee: 1, dust_total: 0, tip_amount: 0, total_cost: 1, change: 1_000_000, inputs_used: 1, fee_by_kb: 1_000_000,
   };
   const deps = (mp: MpurseApi): SignDeps => ({
     api: {

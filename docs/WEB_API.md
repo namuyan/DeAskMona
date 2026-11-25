@@ -141,6 +141,25 @@ DB が空でも、ノードに接続できなくても **200** を返す（同�
 | `behind` | indexer の遅れ = max(0, `node.height` − confirmations − `height`)。どちらかが不明なら `null` |
 | `sync` | 下の規則で判定した状態 |
 | `pending_rev` | 未承認の予告（4.9）の版。予告の中身が変わるたびに増える。WebAPI を再起動すると 0 から数え直す |
+| `k`、`max_posts`、`dust` | 定数（6、1000、78,000） |
+| `min_fee_by_kb` | 手数料率の下限（1,000,000 wat/kB）。いま要求される値は `fee.fee_by_kb` |
+| `fee` | 手数料率の状態（下表）。indexer がまだ1ブロックも処理していなければ `null` |
+
+`fee`（手数料率の調整。`REFERENCE.md` 1.1。`height` は indexer の末尾）：
+
+| フィールド | 内容 |
+|---|---|
+| `fee_by_kb` | 次のブロック（`height` ＋ 1）で要求される手数料率（wat/kB） |
+| `next_fee_by_kb` | 次に適用される手数料率 |
+| `next_fee_fixed` | `true`：決定済みで適用待ち（決定ブロックから L ＝ 50 ブロックの間）。`false`：まだ決定前で、`next_fee_by_kb` は現在の窓の使用量のまま決まった場合の予想（使用量は増える一方なので、予想は上がることはあっても下がることはない） |
+| `next_fee_from` | `next_fee_by_kb` が適用される最初のブロックの高さ |
+| `next_fee_in` | 現在の `fee_by_kb` が続く残りのブロック数（＝ `next_fee_from` − (`height` ＋ 1)。1ブロック約90秒） |
+| `epoch_end` | 次の決定ブロックの高さ（960 の倍数） |
+| `epoch_used_vsize` | 現在の窓（ひとつ前の決定ブロックの次から `height` まで）で有効になった掲示板 Tx の vsize の合計。混雑度の目安は `epoch_used_vsize` ÷ `up_vbytes` |
+| `up_vbytes`、`down_vbytes` | 窓の使用量がこれを超えると10%上がる（600,000）、下回ると10%下がる（300,000） |
+| `max_fee_by_kb` | 手数料率の上限（100,000,000 wat/kB） |
+
+- 値は DB の `fee_epoch` テーブル（決定値）と `block.vsize`（ブロックごとの使用量）から計算する。
 
 `sync` の判定（confirmations は `BBS_CONFIRMATIONS`、許容幅は1ブロック）：
 
@@ -271,14 +290,14 @@ mempool にある、この掲示板の**未承認の** THREAD_CREATE と THREAD_
 - **同期していなければ 503。** リクエストの中身を見る前に 4.1 の `sync` を判定し、`synced` 以外なら 503（`detail` に理由：ノードに接続できない／ノードが同期中／indexer が同期中（あと N ブロック）／reorg を処理中）。indexer が遅れていると、1000件に達したスレッドへの書き込みや消えたレスへの投げ銭が通ってしまい、手数料が無駄になるため。
 - `address`：投稿者。お釣りの送り先も同じ。**P2PKH のみ**（`build_unsigned_tx` はレガシー入力だけを扱い、仮の scriptSig に送信元の scriptPubKey を使うため）。ネットワークが一致しなければ 422。
 - `utxos`：使ってよい UTXO の**候補**（1〜50件）。すべて `address` のものとする。実際に使う UTXO はサーバーが選ぶ。
-- 手数料率は `MINIMUM_FEE_BY_KB` で固定（外部から指定できない）。
+- 手数料率は、次のブロックで要求される `fee.fee_by_kb`（4.1）。決定済みで適用待ちの値（`next_fee_fixed` が true）の方が高ければ、そちらを使う（組み立ててから取り込まれるまでの間に要求値が上がり、indexer に無効とされるのを防ぐ）。外部から指定はできない。使った値は返り値の `fee_by_kb`。
 - データ長（Header 込み）はプロトコルの上限 **368 バイト以下**。THREAD_POST の本文はさらに UI の制限で **340 バイト以下**（`REFERENCE.md` 11章）。
 - リクエストに未定義のフィールド（投げ銭の `comment` など）があれば 422。同じ UTXO の重複も 422。16進（txid・stxid）は大文字も受け付けて小文字にそろえる。
 - UTXO は金額の大きい順に、足りるまで1つずつ増やして使う。お釣りが dust（78,000 wat）以上になる組み合わせが無ければ、**お釣りの出力を作らず端数を手数料にする**組み合わせを同じ順で探す（入力を1つ足せばお釣りを作れるなら、そちらを優先する）。それでも手数料に届かなければ 400（残高不足）。端数の上乗せは最大でも約 0.0011 MONA（dust ＋ お釣りの出力1つ分の手数料）。お釣りが無いと、出力がデータ出力（と投げ銭先）だけの Tx になる。
 - **使う UTXO はノードで確かめる。** 組み立てに使う入力だけ `gettxout`（mempool を含む）で照会し、金額と scriptPubKey（＝ `address`）がクライアントの申告と一致することを確かめる。
   - 理由：レガシーの P2PKH の署名は入力の金額を含まないので、申告が実際より小さいと、差額がすべて手数料になっても署名もノードも気づかない（WebUI の単位換算や Mpurse の応答の扱いに誤りがあれば起きる）。
   - 一致しなければ 409（「金額がノードと一致しません」「〜のものではありません」）。使用済み・ノードに無ければ 409（「使用済みか、ノードにありません」。送信の前に分かる）。ノードに接続できない・応答の形が違えば 503。
-- 返り値には、確認画面に表示する費用の内訳を含める（`fee`、`dust_total`、`tip_amount`、`total_cost`）と、お釣りの額（`change`。0 ならお釣りの出力が無い）。`dust_total` はデータ出力（マルチシグ）に載せる額で、実質的に使えなくなる。
+- 返り値には、確認画面に表示する費用の内訳を含める（`fee`、`dust_total`、`tip_amount`、`total_cost`）と、お釣りの額（`change`。0 ならお釣りの出力が無い）、組み立てに使った手数料率（`fee_by_kb`）。`dust_total` はデータ出力（マルチシグ）に載せる額で、実質的に使えなくなる。
 
 ### 5.2 種別ごとの検査
 
@@ -331,8 +350,10 @@ API はこのサイトの UI のバックエンドなので、**プロトコル�
 | 2 | `decode_binary_tx` で構造を解析できる | 400 |
 | 3 | すべての入力の scriptSig が P2PKH の署名済みの形（`ScriptSig.kind == "p2pkh"`）で、公開鍵が圧縮鍵（33バイト） | 400「署名されていません」／「非圧縮の公開鍵で署名された入力があります」 |
 | 4 | `protocol.read_data_stream` で、vout0 からのデータストリーム・magic・body_size が有効で、余り（Header＋body_size の後ろのデータ）が無いこと。proto_ver と message_type も定義済みのもの | 400 |
+| 5 | 手数料率が、indexer の末尾の次のブロックで要求される値（`fee.fee_by_kb`）以上。入力の金額は `gettxout`（mempool を含む）で引く。1つでも引けなければ（使用済み・未知の入力、承認済みの同じ Tx の再送など）この検査は省き、ノードの判定に任せる | 400「手数料率が足りません（この Tx は X wat/kB、必要なのは Y wat/kB）。組み立て直してください」 |
 
-- 非圧縮の公開鍵（65バイト）を拒否する理由：TX組み立ての手数料の見積もりは、署名後の scriptSig を最大108バイト（圧縮鍵）として計算する。非圧縮鍵（最大140バイト）では見積もりが実際のサイズより小さくなり、手数料率が最低（`REFERENCE.md` 第1章の最低手数料率）を下回って、indexer に無効とされることがある。送ると手数料と dust が無駄になるので、送る前に弾く。
+- 非圧縮の公開鍵（65バイト）を拒否する理由：TX組み立ての手数料の見積もりは、署名後の scriptSig を最大108バイト（圧縮鍵）として計算する。非圧縮鍵（最大140バイト）では見積もりが実際のサイズより小さくなり、手数料率が要求値（`REFERENCE.md` 第1章）を下回って、indexer に無効とされることがある。
+- 段階5の理由：署名に時間がかかる間に要求値が上がった（決定値の適用をまたいだ）Tx は、indexer に無効とされる。手数料と dust が無駄になるので送らない。indexer が遅れていると古い要求値で判定する（同期の状態は問わないため）。送ると手数料と dust が無駄になるので、送る前に弾く。
 - 検査を通ったら `sendrawtransaction` で送信し、txid を返す。拒否された場合はノードの理由を `detail` に入れて 400。ノードに接続できなければ 503。
 - **拒否されても、同じ Tx がすでにノードにあれば成功（200、同じ txid）を返す。** 拒否されたときは、その Tx の txid を `getrawtransaction`（ノードは `txindex=1`）で照会し、mempool かチェーンにあれば成功とする。照会に失敗したら元の拒否（400）を返す。
   - 理由：承認済みの Tx の出力がすべて使われていると、ノードは「送信済み」（`Transaction already in block chain`）ではなく入力の不足（`bad-txns-inputs-missingorspent`）と答える。データが 80 バイト以下（OP_RETURN だけ）の Tx で、お釣りが次の書き込みに使われた後に同じ Tx を送り直すと起きる（応答が届かずクライアントが再試行したときなど）。クライアントはこれを「入力を別の Tx に使われた」と区別できず、組み直して再署名し、同じ書き込みが二重になる（層D の D3 r4）。
@@ -385,7 +406,20 @@ class InfoResponse(BaseModel):
     k: int                  # 6
     max_posts: int          # 1000
     dust: Wat               # 78_000
-    min_fee_by_kb: Wat
+    min_fee_by_kb: Wat      # 手数料率の下限
+    fee: Optional[FeeInfo]  # indexer がまだ1ブロックも処理していなければ None
+
+class FeeInfo(BaseModel):   # 手数料率の調整（REFERENCE.md 1.1）
+    fee_by_kb: Wat          # 次のブロック（height + 1）で要求される値
+    next_fee_by_kb: Wat     # 次に適用される値（next_fee_fixed が false なら予想）
+    next_fee_fixed: bool
+    next_fee_from: int      # next_fee_by_kb が適用される最初の高さ
+    next_fee_in: int        # next_fee_from - (height + 1)
+    epoch_end: int          # 次の決定ブロック
+    epoch_used_vsize: int   # 現在の窓の使用量
+    up_vbytes: int          # 600_000
+    down_vbytes: int        # 300_000
+    max_fee_by_kb: Wat      # 100_000_000
 
 
 # ---- GET /threads ----
@@ -499,6 +533,7 @@ class BuildResponse(BaseModel):
     total_cost: Wat         # fee + dust_total + tip_amount
     change: Wat             # お釣り。0 ならお釣りの出力が無い（端数は fee に含まれる）
     inputs_used: int
+    fee_by_kb: Wat          # 組み立てに使った手数料率
 
 
 # ---- POST /tx/broadcast ----
@@ -649,6 +684,14 @@ class PendingResponse(BaseModel):
 - `GET /pending`（4.9）を追加し、`/info` に `pending_rev` を追加した。確定データの読み取りAPI（4.1〜4.7）は変えていない（予告は別のエンドポイントにし、クライアントが並列に取得する）。
 - `webapi_core.py`：`PendingStatus`（裏のスレッドで mempool を読む）、`pending_response()`（DB での検査と応答の組み立て）。裏のスレッドの仕組みを `NodeStatus` と共通にした（`_Poller`）。
 - `webapi.py`：lifespan で `PendingStatus` も start / stop する。`create_app()` に `pending` 引数を追加した（テストで差し替える）。
+
+### 9.9 手数料率の調整（2026-11-26 追加、仕様 v1.2）
+
+- `/info` に `fee`（4.1）を追加した。`min_fee_by_kb` は残し、意味を「下限」にした。
+- TX組み立ては、固定の `MINIMUM_FEE_BY_KB` ではなく、次のブロックの要求値（と適用待ちの値の大きい方）を使う。`BuildResponse` に `fee_by_kb` を追加した。
+- broadcast に段階5（手数料率の検査）を追加した。
+- `database.py`：`block` に `vsize` 列、`fee_epoch` テーブルを追加した（スキーマ v3。DB は作り直す）。
+- `webapi_core.py`：`FeeInfo`、`fee_info()`、`build_fee_by_kb()`、`check_fee_rate()`。`build_thread_create()`・`build_profile_meta()`・`broadcast()` は DB を受け取る。
 
 ---
 

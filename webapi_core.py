@@ -10,7 +10,8 @@ webapi.py（FastAPI のルーティング）から呼ぶ。ここだけでテス
 * スレッド作成の結果：作成Tx の txid から、スレッドになったか・無効だったかを返す
 * 未承認の予告：mempool にある THREAD_CREATE と THREAD_POST の、確定している情報（txid・投稿者・本文など）。
   裏のスレッドが定期的に mempool を読み（PendingStatus）、リクエストはその結果を読むだけ
-* broadcast：4段階の検査のあと sendrawtransaction。拒否されても、同じ Tx がノードにあれば成功として返す
+* 手数料率：次のブロックで要求される値（仕様 1.1）を /info に載せ、TX組み立てに使う。broadcast でも確かめる
+* broadcast：4段階の検査（と手数料率の検査）のあと sendrawtransaction。拒否されても、同じ Tx がノードにあれば成功として返す
 HTTP のエラーは ApiError(status, detail) で表し、webapi.py が {"detail": ...} に変換する。
 """
 import hashlib
@@ -33,9 +34,10 @@ from database import MAX_POSTS_PER_THREAD, Database
 from emoji_checker import is_single_emoji
 from lib import encode_compact_size, sha256d
 from network import Network
-from protocol import (AUTHOR_KINDS, HEADER_SIZE, MAX_BODY_SIZE, MAX_THREADS_PER_BLOCK, POST_DELAY_K,
-                      PROTO_VER, TITLE_MAX, MessageType, decode_text, make_thread_id, read_data_stream,
-                      thread_height)
+from protocol import (AUTHOR_KINDS, FEE_APPLY_DELAY, FEE_DOWN_VBYTES, FEE_EPOCH_BLOCKS, FEE_UP_VBYTES,
+                      HEADER_SIZE, MAX_BODY_SIZE, MAX_THREADS_PER_BLOCK, MAXIMUM_FEE_BY_KB, POST_DELAY_K,
+                      PROTO_VER, TITLE_MAX, MessageType, decode_text, fee_by_kb_at, last_fee_decision_height,
+                      make_thread_id, next_fee_by_kb, read_data_stream, thread_height)
 from transaction import (MINIMUM_AMOUNT, MINIMUM_FEE_BY_KB, InsufficientFundsError,
                          build_unsigned_tx, decode_binary_tx)
 from txobj import Txid
@@ -143,6 +145,22 @@ class NodeInfo(BaseModel):
     initial_block_download: bool = Field(description="ノード自体が初回同期中")
 
 
+class FeeInfo(BaseModel):
+    """手数料率の調整（仕様 1.1）の現在の状態。height は /info の height（indexer の末尾）"""
+    fee_by_kb: Wat = Field(description="次のブロック（height + 1）で要求される手数料率（wat/kB）。TX組み立てに使う")
+    next_fee_by_kb: Wat = Field(
+        description="次に適用される手数料率。next_fee_fixed が false なら、現在の窓の使用量のまま決まった場合の予想")
+    next_fee_fixed: bool = Field(description="true：決定済み（適用待ち）／ false：まだ決定前の予想")
+    next_fee_from: int = Field(description="next_fee_by_kb が適用される最初のブロックの高さ")
+    next_fee_in: int = Field(description="現在の fee_by_kb が続く残りのブロック数（= next_fee_from − (height + 1)）")
+    epoch_end: int = Field(description="次の決定ブロックの高さ（N の倍数）")
+    epoch_used_vsize: int = Field(
+        description="現在の窓（ひとつ前の決定ブロックの次から height まで）で有効になった掲示板 Tx の vsize の合計")
+    up_vbytes: int = Field(description="窓の使用量がこれを超えると 10% 上がる（混雑度の目安は epoch_used_vsize ÷ up_vbytes）")
+    down_vbytes: int = Field(description="窓の使用量がこれを下回ると 10% 下がる")
+    max_fee_by_kb: Wat = Field(description="手数料率の上限（下限は min_fee_by_kb）")
+
+
 class InfoResponse(BaseModel):
     network: Literal["main", "test"]
     magic: str = Field(description="16進4桁（dede / de01 など）")
@@ -159,7 +177,9 @@ class InfoResponse(BaseModel):
     k: int
     max_posts: int
     dust: Wat
-    min_fee_by_kb: Wat
+    min_fee_by_kb: Wat = Field(description="手数料率の下限（wat/kB）。いま要求される値は fee.fee_by_kb")
+    fee: Optional[FeeInfo] = Field(
+        description="手数料率の状態（仕様 1.1）。indexer がまだ1ブロックも処理していなければ null")
 
 
 class ThreadSummary(BaseModel):
@@ -292,6 +312,7 @@ class BuildResponse(BaseModel):
     total_cost: Wat = Field(description="fee + dust_total + tip_amount")
     change: Wat = Field(description="お釣り。0 ならお釣りの出力が無い（端数は fee に含まれる）")
     inputs_used: int
+    fee_by_kb: Wat = Field(description="組み立てに使った手数料率（wat/kB）")
 
 
 class BroadcastRequest(BaseModel):
@@ -808,6 +829,37 @@ def _same_chain(db: Database, snap: NodeSnapshot, height: int, blockhash: Option
     return ours is not None and bytes(ours).hex() == tip.blockhash
 
 
+def fee_info(db: Database, height: int) -> FeeInfo:
+    """indexer の末尾 height の時点の手数料率の状態（仕様 1.1）"""
+    nxt = height + 1
+    current = fee_by_kb_at(db, nxt)
+    last = last_fee_decision_height(height)
+    epoch_end = last + FEE_EPOCH_BLOCKS
+    used = db.sum_block_vsize(last + 1, height)
+    if last + FEE_APPLY_DELAY > nxt:
+        # 決定済みで、まだ適用されていない値がある
+        nfrom = last + FEE_APPLY_DELAY
+        nrate, fixed = fee_by_kb_at(db, nfrom), True
+    else:
+        # 次の決定（epoch_end）の予想。prev はいま有効な最新の決定値
+        nfrom = epoch_end + FEE_APPLY_DELAY
+        nrate, fixed = next_fee_by_kb(fee_by_kb_at(db, last + FEE_APPLY_DELAY), used), False
+    return FeeInfo(fee_by_kb=current, next_fee_by_kb=nrate, next_fee_fixed=fixed,
+                   next_fee_from=nfrom, next_fee_in=nfrom - nxt, epoch_end=epoch_end,
+                   epoch_used_vsize=used, up_vbytes=FEE_UP_VBYTES, down_vbytes=FEE_DOWN_VBYTES,
+                   max_fee_by_kb=MAXIMUM_FEE_BY_KB)
+
+
+def build_fee_by_kb(db: Database) -> int:
+    """TX組み立てに使う手数料率。次のブロックの要求値と、決定済みでまだ適用されていない値の大きい方
+    （組み立ててから取り込まれるまでの間に値が上がり、無効になるのを防ぐ）"""
+    height = _latest_height(db)
+    fee = fee_info(db, height)
+    if fee.next_fee_fixed:
+        return max(fee.fee_by_kb, fee.next_fee_by_kb)
+    return fee.fee_by_kb
+
+
 def require_synced(st: SyncStatus) -> None:
     """TX組み立ての前に呼ぶ。同期できていなければ 503。
     indexer が遅れていると、1000件に達したスレッドへの書き込みや、消えたレスへの投げ銭が通ってしまい、手数料が無駄になる"""
@@ -840,7 +892,8 @@ def get_info(db: Database, cfg: ApiConfig, node: NodeStatus,
                                                 initial_block_download=tip.initial_block_download),
         behind=st.behind, sync=st.sync, pending_rev=pending_rev,
         k=POST_DELAY_K, max_posts=MAX_POSTS_PER_THREAD,
-        dust=MINIMUM_AMOUNT, min_fee_by_kb=MINIMUM_FEE_BY_KB)
+        dust=MINIMUM_AMOUNT, min_fee_by_kb=MINIMUM_FEE_BY_KB,
+        fee=None if st.height is None else fee_info(db, st.height))
 
 
 def list_threads(db: Database, before_pos: Optional[int], limit: int) -> ThreadsResponse:
@@ -1097,9 +1150,10 @@ def _verify_utxos(rpc: RpcFunc, sender: Address, utxos: Sequence[Utxo]) -> None:
                                 f"（申告 {u.value} wat、ノード {value} wat）。残高を読み直してください")
 
 
-def _build(cfg: ApiConfig, req: BuildRequest, mtype: MessageType, body: bytes, rpc: RpcFunc,
+def _build(db: Database, cfg: ApiConfig, req: BuildRequest, mtype: MessageType, body: bytes, rpc: RpcFunc,
            pay: Optional[tuple[Address, int]] = None) -> BuildResponse:
     data = encode_message(cfg.magic, mtype, body)
+    fee_by_kb = build_fee_by_kb(db)
     if len(data) > MAX_DATA_SIZE:
         raise ApiError(400, f"データが大きすぎます（{len(data)} > {MAX_DATA_SIZE} バイト）")
     sender = Address.from_string(req.address)
@@ -1112,7 +1166,7 @@ def _build(cfg: ApiConfig, req: BuildRequest, mtype: MessageType, body: bytes, r
     for allow_no_change in (False, True):
         for n in range(1, len(inputs) + 1):
             try:
-                res = build_unsigned_tx(inputs[:n], sender, data, outputs,
+                res = build_unsigned_tx(inputs[:n], sender, data, outputs, fee_by_kb=fee_by_kb,
                                         allow_no_change=allow_no_change)
             except InsufficientFundsError:
                 continue
@@ -1121,17 +1175,18 @@ def _build(cfg: ApiConfig, req: BuildRequest, mtype: MessageType, body: bytes, r
             return BuildResponse(
                 unsigned_tx=res.binary.hex(), data_size=len(data), fee=res.fee,
                 dust_total=res.dust_total, tip_amount=tip_amount,
-                total_cost=res.fee + res.dust_total + tip_amount, change=res.change, inputs_used=n)
+                total_cost=res.fee + res.dust_total + tip_amount, change=res.change, inputs_used=n,
+                fee_by_kb=fee_by_kb)
     raise ApiError(400, f"残高が足りません（UTXO の候補をすべて使っても、手数料に届きません。"
                         f"お釣りを作る場合の最小額は {MINIMUM_AMOUNT} wat です）")
 
 
-def build_thread_create(cfg: ApiConfig, req: ThreadCreateRequest, rpc: RpcFunc) -> BuildResponse:
+def build_thread_create(db: Database, cfg: ApiConfig, req: ThreadCreateRequest, rpc: RpcFunc) -> BuildResponse:
     title = _text(req.title, "title", single_line=True)
     if not req.title or len(req.title) > TITLE_MAX_CHARS or len(title) > TITLE_MAX:
         raise ApiError(400, f"title は1〜{TITLE_MAX_CHARS}文字かつ{TITLE_MAX}バイト以内です")
     desc = _text(req.description, "description")
-    return _build(cfg, req, MessageType.THREAD_CREATE, b"\x00" + title + b"\n" + desc, rpc)
+    return _build(db, cfg, req, MessageType.THREAD_CREATE, b"\x00" + title + b"\n" + desc, rpc)
 
 
 def build_thread_meta(db: Database, cfg: ApiConfig, req: ThreadMetaRequest, rpc: RpcFunc) -> BuildResponse:
@@ -1142,7 +1197,7 @@ def build_thread_meta(db: Database, cfg: ApiConfig, req: ThreadMetaRequest, rpc:
     if bytes(thread["author"]) != bytes(Address.from_string(req.address)):
         raise ApiError(409, "スレッドの説明などを変更できるのは、スレッドの作成者だけです")
     body = _tid4(req.thread_id) + b"\x00" + encode_kv(entries)
-    return _build(cfg, req, MessageType.THREAD_META, body, rpc)
+    return _build(db, cfg, req, MessageType.THREAD_META, body, rpc)
 
 
 def build_thread_post(db: Database, cfg: ApiConfig, req: ThreadPostRequest, rpc: RpcFunc) -> BuildResponse:
@@ -1158,7 +1213,7 @@ def build_thread_post(db: Database, cfg: ApiConfig, req: ThreadPostRequest, rpc:
     if state == "full":
         raise ApiError(409, f"このスレッドは{MAX_POSTS_PER_THREAD}件に達しました。新しいスレを建ててください")
     body = _tid4(req.thread_id) + b"\x00" + text
-    return _build(cfg, req, MessageType.THREAD_POST, body, rpc)
+    return _build(db, cfg, req, MessageType.THREAD_POST, body, rpc)
 
 
 def build_thread_tipping(db: Database, cfg: ApiConfig, req: ThreadTippingRequest,
@@ -1186,12 +1241,12 @@ def build_thread_tipping(db: Database, cfg: ApiConfig, req: ThreadTippingRequest
     if bytes(recipient) == bytes(Address.from_string(req.address)):
         raise ApiError(400, "自分のポストには投げ銭できません")
     body = _tid4(req.thread_id) + stxid + b"\x00"       # comment は UI では付けない
-    return _build(cfg, req, MessageType.THREAD_TIPPING, body, rpc, pay=(recipient, req.amount))
+    return _build(db, cfg, req, MessageType.THREAD_TIPPING, body, rpc, pay=(recipient, req.amount))
 
 
-def build_profile_meta(cfg: ApiConfig, req: ProfileMetaRequest, rpc: RpcFunc) -> BuildResponse:
+def build_profile_meta(db: Database, cfg: ApiConfig, req: ProfileMetaRequest, rpc: RpcFunc) -> BuildResponse:
     body = b"\x00" + encode_kv(_profile_entries(req.profile))
-    return _build(cfg, req, MessageType.PROFILE_META, body, rpc)
+    return _build(db, cfg, req, MessageType.PROFILE_META, body, rpc)
 
 
 # ---- スレッド作成の結果 -------------------------------------------------------------
@@ -1268,7 +1323,38 @@ def _known_to_node(rpc: RpcFunc, txid: str) -> bool:
     return isinstance(v, str) and v != ""
 
 
-def broadcast(cfg: ApiConfig, req: BroadcastRequest, rpc: RpcFunc) -> BroadcastResponse:
+def _input_total(rpc: RpcFunc, inputs: Sequence[tuple[Txid, int]]) -> Optional[int]:
+    """入力の金額の合計（gettxout。mempool を含む）。1つでも引けなければ None
+    （使用済み・未知の入力。ノードの判定に任せる。承認済みの同じ Tx の再送もここで None になる）"""
+    total = 0
+    for txid, vout in inputs:
+        try:
+            out = rpc("gettxout", [txid.hex(), vout, True])
+            if not isinstance(out, dict):
+                return None
+            total += _rpc_value_to_wat(out.get("value"))
+        except _RPC_ERRORS:
+            return None
+    return total
+
+
+def check_fee_rate(db: Database, raw: bytes, inputs: Sequence[tuple[Txid, int]],
+                   outputs_total: int, rpc: RpcFunc) -> None:
+    """手数料率が次のブロックの要求値（仕様 1.1）以上か。足りなければ 400（indexer に無効とされる Tx を流さない）。
+    入力の金額を引けなければ確かめない。vsize は Tx のバイト数（witness を含まない Tx だけを通すため）"""
+    total = _input_total(rpc, inputs)
+    if total is None:
+        return
+    latest = db.get_latest_block()
+    required = fee_by_kb_at(db, int(latest["height"]) + 1) if latest is not None else MINIMUM_FEE_BY_KB
+    fee = total - outputs_total
+    if fee * 1000 < required * len(raw):
+        actual = max(fee, 0) * 1000 // len(raw)
+        raise ApiError(400, f"手数料率が足りません（この Tx は {actual} wat/kB、必要なのは {required} wat/kB）。"
+                            "組み立て直してください")
+
+
+def broadcast(db: Database, cfg: ApiConfig, req: BroadcastRequest, rpc: RpcFunc) -> BroadcastResponse:
     """送る前に4段階を検査する（汎用の送信中継にしない・分かりやすいエラーを返すため）。
     Tx としての正しさはノードが、メッセージの有効性は indexer が判定する。
     同期の状態は問わない（署名済みの Tx は、indexer が遅れていても送ってよい）。
@@ -1298,6 +1384,8 @@ def broadcast(cfg: ApiConfig, req: BroadcastRequest, rpc: RpcFunc) -> BroadcastR
     if (stream is None or stream[0].proto_ver != PROTO_VER
             or stream[0].message_type not in {m.value for m in MessageType}):
         raise ApiError(400, "この掲示板の Tx ではありません")
+    # 5. 手数料率（入力の金額をノードから引けたときだけ）
+    check_fee_rate(db, raw, [(t, n) for t, n, _, _ in inputs], sum(a for _, a in outputs), rpc)
     try:
         txid = rpc("sendrawtransaction", [raw.hex()])
     except RuntimeError as e:
@@ -1312,7 +1400,7 @@ def broadcast(cfg: ApiConfig, req: BroadcastRequest, rpc: RpcFunc) -> BroadcastR
 
 __all__ = [
     'ApiConfig', 'ApiError', 'RpcFunc', 'ThreadState', 'SyncState',
-    'AuthorInfo', 'NodeInfo', 'InfoResponse', 'ThreadSummary', 'ThreadsResponse', 'ThreadDetail',
+    'AuthorInfo', 'NodeInfo', 'FeeInfo', 'InfoResponse', 'fee_info', 'build_fee_by_kb', 'check_fee_rate', 'ThreadSummary', 'ThreadsResponse', 'ThreadDetail',
     'Post', 'PostsResponse', 'PostResponse', 'UserResponse', 'TipHistoryItem', 'TipsResponse',
     'ThreadCreateState', 'ThreadCreateStatus', 'get_thread_create_status', 'postable_height',
     'Utxo', 'BuildRequest', 'ThreadCreateRequest', 'ThreadMetaRequest', 'ThreadPostRequest',

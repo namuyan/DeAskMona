@@ -79,7 +79,12 @@ def test_info(client):
         "network": "main", "magic": "dede", "height": H + 9, "blockhash": block_hash(H + 9),
         "node": {"height": H + 9, "blockhash": block_hash(H + 9), "initial_block_download": False},
         "behind": 0, "sync": "synced", "pending_rev": 0,
-        "k": 6, "max_posts": 1000, "dust": 78_000, "min_fee_by_kb": 1_000_000}
+        "k": 6, "max_posts": 1000, "dust": 78_000, "min_fee_by_kb": 1_000_000,
+        # H + 9 = 3,500,009。ひとつ前の決定ブロックは 3,499,200（決定値は適用済み）、次は 3,500,160
+        "fee": {"fee_by_kb": 1_000_000, "next_fee_by_kb": 1_000_000, "next_fee_fixed": False,
+                "next_fee_from": 3_500_210, "next_fee_in": 200, "epoch_end": 3_500_160,
+                "epoch_used_vsize": 0, "up_vbytes": 600_000, "down_vbytes": 300_000,
+                "max_fee_by_kb": 100_000_000}}
 
 
 def test_info_node_down_and_empty_db(tmp_path):
