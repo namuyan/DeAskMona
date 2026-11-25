@@ -8,7 +8,7 @@ from decimal import Decimal
 import json
 import os
 import threading
-from typing import Optional
+from typing import Mapping, Optional, Sequence, Union, cast
 
 import requests
 
@@ -48,6 +48,10 @@ def _parse(response: requests.Response) -> dict:
     return body
 
 
+# JSON にできる値（requests の json= 引数の型に合わせる）
+JsonValue = Union[None, bool, int, float, str, Sequence["JsonValue"], Mapping[str, "JsonValue"]]
+
+
 def rpc(method: str, params: Optional[list[object]] = None):
     """戻り値の型は method ごとに違うので注釈しない（呼び出し側で形を確かめる）"""
     payload = {
@@ -60,7 +64,8 @@ def rpc(method: str, params: Optional[list[object]] = None):
     with lock:
         response = session.post(
             RPC_URL,
-            json=payload,
+            # params は呼び出し側ごとに形が違うので object で受け、JSON にできない値は requests が TypeError にする
+            json=cast(JsonValue, payload),
             timeout=30
         )
         result = _parse(response)

@@ -80,7 +80,7 @@ def segwit_encode(hrp: str, ver: int, prog: bytes) -> str:
 
 def segwit_decode(hrp: str, s: str) -> tuple[int, bytes]:
     ver, prog = bech32.decode(hrp, s)
-    if ver is None:
+    if ver is None or prog is None:
         raise ValueError("invalid segwit address")
     return ver, bytes(prog)
 

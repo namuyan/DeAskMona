@@ -1289,6 +1289,10 @@ def broadcast(cfg: ApiConfig, req: BroadcastRequest, rpc: RpcFunc) -> BroadcastR
     # 3. 署名
     if not inputs or any(ScriptSig(sig).kind != "p2pkh" for _, _, sig, _ in inputs):
         raise ApiError(400, "署名されていません")
+    # 非圧縮の公開鍵（65バイト）は拒否する。手数料の見積もりは圧縮鍵（scriptSig 最大108バイト）が前提で、
+    # 非圧縮鍵では最低手数料率を下回って、indexer に無効とされることがある（手数料と dust が無駄になる）
+    if any(len(ScriptSig(sig).pubkey) != 33 for _, _, sig, _ in inputs):
+        raise ApiError(400, "非圧縮の公開鍵で署名された入力があります（圧縮鍵のアドレスで署名してください）")
     # 4. この掲示板のデータストリーム
     stream = read_data_stream([bytes(s) for s, _ in outputs], cfg.magic)
     if (stream is None or stream[0].proto_ver != PROTO_VER

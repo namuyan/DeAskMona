@@ -4,6 +4,8 @@ indexer.py から1Txずつ process_tx() に渡す。
 * 無効なTxは黙って無視する（例外にしない）。
 * 例外はインフラ側の問題（RPC失敗など）のときだけ。呼び出し側がブロック単位でROLLBACKして再試行する。
 * author と fee は RPC（前Txの参照）が必要なので、安い検証を先に済ませてから遅延評価する。
+* 手数料率が MINIMUM_FEE_BY_KB を下回る Tx は、種別を問わず無効。投稿者を求める _sender() で判定する
+  （全ハンドラが、安い検証の後に _sender() を呼ぶ）。
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from address import Address, Container
 from database import Database, MAX_POSTS_PER_THREAD
 from lib import decode_compact_size, read_exact
 from network import Network
+from transaction import MINIMUM_FEE_BY_KB
 from txobj import Txid, OPRETURN_MAX
 
 log = logging.getLogger(__name__)
@@ -112,7 +115,8 @@ def _data_output_payload(script: bytes, is_first: bool) -> Optional[bytes]:
 
 
 def read_data_stream(scripts: Sequence[bytes], magic: int) -> Optional[tuple[Header, bytes, int]]:
-    """vout 0 から連続するデータ出力を連結し、Header + body_size で切る。
+    """vout 0 から連続するデータ出力を連結し、Header + body_size ちょうどで終わるか検査する。
+    連結した長さが Header + body_size を超える（余りがある）ときは無効。
     :returns: (header, body, データ出力の数) / 掲示板のTxでなければ None"""
     buf = bytearray()
     header: Optional[Header] = None
@@ -128,7 +132,9 @@ def read_data_stream(scripts: Sequence[bytes], magic: int) -> Optional[tuple[Hea
                 return None
             need = HEADER_SIZE + header.body_size
         if header is not None and len(buf) >= need:
-            # 余り（0x00埋め）は無視
+            if len(buf) > need:
+                # Header + body_size より後ろにデータがある（余り）ものは無効（仕様 2.2）
+                return None
             return header, bytes(buf[HEADER_SIZE:need]), used
     return None
 
@@ -191,6 +197,7 @@ class TxContext:
     outputs: list[tuple[bytes, int]]    # (scriptPubKey, wat)
     inputs: list[tuple[Txid, int]]      # (前Txid, vout)
     resolve_prevout: PrevoutResolver
+    vsize: int                          # 仮想サイズ（BIP141）。witness を含まない Tx ではバイト数と同じ
     _prevouts: dict = field(default_factory=dict, init=False, repr=False)
 
     def prevout(self, i: int) -> tuple[bytes, int]:
@@ -215,6 +222,11 @@ class TxContext:
         return sum(self.prevout(i)[1] for i in range(len(self.inputs))) \
             - sum(amount for _, amount in self.outputs)
 
+    @cached_property
+    def fee_rate_ok(self) -> bool:
+        """手数料率が MINIMUM_FEE_BY_KB（wat/kB）以上か（仕様 第1章）。割り算をせず整数だけで比べる"""
+        return self.fee * 1000 >= MINIMUM_FEE_BY_KB * self.vsize
+
 
 # ---- メッセージ処理 --------------------------------------------------------------
 Handler = Callable[[TxContext, bytes, int], bool]
@@ -231,6 +243,14 @@ class Protocol:
             MessageType.THREAD_TIPPING: self._thread_tipping,
             MessageType.PROFILE_META: self._profile_meta,
         }
+
+    @staticmethod
+    def _sender(ctx: TxContext) -> Optional[bytes]:
+        """投稿者。最低手数料率を下回る Tx と、投稿者の形式が無効な Tx は None（無効）。
+        どちらも前Txの参照（RPC）が要るので、各ハンドラは安い検証を済ませてから呼ぶ"""
+        if not ctx.fee_rate_ok:
+            return None
+        return ctx.author
 
     def take_dirty_threads(self) -> list[int]:
         """post/tipによりlast_posが変更必要なthread_idを返す"""
@@ -275,7 +295,7 @@ class Protocol:
         index = self.db.count_threads_between(first_id, first_id + MAX_THREADS_PER_BLOCK - 1)
         if index >= MAX_THREADS_PER_BLOCK:
             return False
-        author = ctx.author
+        author = self._sender(ctx)
         if author is None:
             return False
         return self.db.insert_thread(make_thread_id(ctx.height, index), ctx.height, ctx.txindex,
@@ -292,7 +312,7 @@ class Protocol:
         thread = self.db.get_thread(thread_id)
         if thread is None:
             return False
-        author = ctx.author
+        author = self._sender(ctx)
         if author is None or author != bytes(thread["author"]):
             return False
         for k, v in entries.items():
@@ -314,7 +334,7 @@ class Protocol:
             return False
         if self.db.count_posts(thread_id) >= MAX_POSTS_PER_THREAD:
             return False
-        author = ctx.author
+        author = self._sender(ctx)
         if author is None:
             return False
         if not self.db.insert_post(thread_id, ctx.height, ctx.txindex, bytes(ctx.txid),
@@ -345,7 +365,7 @@ class Protocol:
         script, amount = ctx.outputs[n_data]
         if amount <= 0 or script != recipient:
             return False
-        author = ctx.author
+        author = self._sender(ctx)
         if author is None or author == recipient:   # 自己投げ銭は無効
             return False
         if not self.db.insert_tip(thread_id, ctx.height, ctx.txindex, bytes(ctx.txid),
@@ -362,7 +382,7 @@ class Protocol:
         entries = decode_kv(body[0], body[1:])
         if entries is None:
             return False
-        author = ctx.author
+        author = self._sender(ctx)
         if author is None:
             return False
         for k, v in entries.items():

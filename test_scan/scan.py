@@ -171,7 +171,7 @@ class ScanProtocol(Protocol):
         if result is not None:
             why = f"反映された（{result.name}）"
         elif stream is None:
-            why = "データストリームとして無効（出力の形 / body_size）"
+            why = "データストリームとして無効（出力の形 / body_size / 余り）"
         elif stream[0].proto_ver != PROTO_VER:
             why = f"proto_ver={stream[0].proto_ver}"
         else:
