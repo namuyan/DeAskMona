@@ -10,7 +10,8 @@ webapi.py（FastAPI のルーティング）から呼ぶ。ここだけでテス
 * スレッド作成の結果：作成Tx の txid から、スレッドになったか・無効だったかを返す
 * 未承認の予告：mempool にある THREAD_CREATE と THREAD_POST の、確定している情報（txid・投稿者・本文など）。
   裏のスレッドが定期的に mempool を読み（PendingStatus）、リクエストはその結果を読むだけ
-* 手数料率：次のブロックで要求される値（仕様 1.1）を /info に載せ、TX組み立てに使う。broadcast でも確かめる
+* 手数料率：次のブロックで要求される値（仕様 1.1）を /info に載せ、TX組み立てに使う。broadcast でも確かめる。
+  直近のエポックの決定の履歴（/feerates）も返す
 * broadcast：4段階の検査（と手数料率の検査）のあと sendrawtransaction。拒否されても、同じ Tx がノードにあれば成功として返す
 HTTP のエラーは ApiError(status, detail) で表し、webapi.py が {"detail": ...} に変換する。
 """
@@ -159,6 +160,22 @@ class FeeInfo(BaseModel):
     up_vbytes: int = Field(description="窓の使用量がこれを超えると 10% 上がる（混雑度の目安は epoch_used_vsize ÷ up_vbytes）")
     down_vbytes: int = Field(description="窓の使用量がこれを下回ると 10% 下がる")
     max_fee_by_kb: Wat = Field(description="手数料率の上限（下限は min_fee_by_kb）")
+
+
+class FeeEpoch(BaseModel):
+    """手数料率の決定1件（仕様 1.1）。height は決定ブロック S（窓は S − N + 1 から S まで）"""
+    height: int = Field(description="決定ブロック S の高さ（N の倍数）")
+    fixed: bool = Field(description="true：決定済み／ false：窓の途中（used_vsize と fee_by_kb はいまの使用量のまま決まった場合の予想）")
+    used_vsize: int = Field(description="窓で有効になった掲示板 Tx の vsize の合計（fixed が false なら途中の値）")
+    prev_fee_by_kb: Wat = Field(description="ひとつ前の決定値（R(S − N)）。最古の決定なら下限")
+    fee_by_kb: Wat = Field(description="決定値 R(S)（wat/kB）")
+    effective_from: int = Field(description="fee_by_kb が適用される最初の高さ（S + L）")
+    effective_to: int = Field(description="fee_by_kb が適用される最後の高さ（S + N + L − 1）")
+
+
+class FeeRatesResponse(BaseModel):
+    epochs: list[FeeEpoch] = Field(
+        description="height の降順。before_height を指定しなければ、先頭は窓の途中の予想（fixed = false）")
 
 
 class InfoResponse(BaseModel):
@@ -850,6 +867,39 @@ def fee_info(db: Database, height: int) -> FeeInfo:
                    max_fee_by_kb=MAXIMUM_FEE_BY_KB)
 
 
+def _fee_epoch(height: int, fixed: bool, used: int, prev: int, rate: int) -> FeeEpoch:
+    return FeeEpoch(height=height, fixed=fixed, used_vsize=used, prev_fee_by_kb=prev, fee_by_kb=rate,
+                    effective_from=height + FEE_APPLY_DELAY,
+                    effective_to=height + FEE_EPOCH_BLOCKS + FEE_APPLY_DELAY - 1)
+
+
+def list_fee_rates(db: Database, before_height: Optional[int], limit: int) -> FeeRatesResponse:
+    """直近のエポックの手数料率の決定（height の降順）。
+    before_height を指定しなければ、先頭に窓の途中の予想（fixed = false）を加える（limit に含める）。
+    DB に記録があるのは indexer が読み始めた後の決定だけ。最古の決定の prev_fee_by_kb は下限（仕様 1.1 起点について）"""
+    latest = db.get_latest_block()
+    if latest is None:
+        return FeeRatesResponse(epochs=[])
+    height = int(latest["height"])
+    epochs: list[FeeEpoch] = []
+    last = last_fee_decision_height(height)
+    epoch_end = last + FEE_EPOCH_BLOCKS
+    if before_height is None or epoch_end < before_height:
+        used = db.sum_block_vsize(last + 1, height)
+        row = db.get_fee_epoch(last)
+        prev = MINIMUM_FEE_BY_KB if row is None else int(row["fee_by_kb"])
+        epochs.append(_fee_epoch(epoch_end, False, used, prev, next_fee_by_kb(prev, used)))
+    remaining = limit - len(epochs)
+    if remaining <= 0:
+        return FeeRatesResponse(epochs=epochs)
+    # 1件多く読み、最後の1件の prev_fee_by_kb に使う。足りなければそれが最古の決定
+    rows = db.get_fee_epochs(before_height, remaining + 1)
+    for i, r in enumerate(rows[:remaining]):
+        prev = int(rows[i + 1]["fee_by_kb"]) if i + 1 < len(rows) else MINIMUM_FEE_BY_KB
+        epochs.append(_fee_epoch(int(r["height"]), True, int(r["used_vsize"]), prev, int(r["fee_by_kb"])))
+    return FeeRatesResponse(epochs=epochs)
+
+
 def build_fee_by_kb(db: Database) -> int:
     """TX組み立てに使う手数料率。次のブロックの要求値と、決定済みでまだ適用されていない値の大きい方
     （組み立ててから取り込まれるまでの間に値が上がり、無効になるのを防ぐ）"""
@@ -1400,7 +1450,8 @@ def broadcast(db: Database, cfg: ApiConfig, req: BroadcastRequest, rpc: RpcFunc)
 
 __all__ = [
     'ApiConfig', 'ApiError', 'RpcFunc', 'ThreadState', 'SyncState',
-    'AuthorInfo', 'NodeInfo', 'FeeInfo', 'InfoResponse', 'fee_info', 'build_fee_by_kb', 'check_fee_rate', 'ThreadSummary', 'ThreadsResponse', 'ThreadDetail',
+    'AuthorInfo', 'NodeInfo', 'FeeInfo', 'FeeEpoch', 'FeeRatesResponse', 'InfoResponse', 'fee_info',
+    'list_fee_rates', 'build_fee_by_kb', 'check_fee_rate', 'ThreadSummary', 'ThreadsResponse', 'ThreadDetail',
     'Post', 'PostsResponse', 'PostResponse', 'UserResponse', 'TipHistoryItem', 'TipsResponse',
     'ThreadCreateState', 'ThreadCreateStatus', 'get_thread_create_status', 'postable_height',
     'Utxo', 'BuildRequest', 'ThreadCreateRequest', 'ThreadMetaRequest', 'ThreadPostRequest',

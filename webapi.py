@@ -192,6 +192,14 @@ def create_app(db_path: Union[str, Path], config: core.ApiConfig,
     def info(db: Db) -> core.InfoResponse:
         return core.get_info(db, config, node_status, pending_status)
 
+    @app.get(f"{API}/feerates", response_model=core.FeeRatesResponse)
+    def feerates(db: Db,
+                 before_height: Annotated[Optional[int], Query(
+                     ge=0, le=core.MAX_POS, description="この高さより前の決定ブロックを返す")] = None,
+                 limit: Annotated[int, Query(ge=1, le=100)] = 30) -> core.FeeRatesResponse:
+        """手数料率の決定の履歴（WEB_API.md 4.10）"""
+        return core.list_fee_rates(db, before_height, limit)
+
     @app.get(f"{API}/threads", response_model=core.ThreadsResponse)
     def threads(db: Db, before_pos: BeforePos = None,
                 limit: Annotated[int, Query(ge=1, le=100)] = 20) -> core.ThreadsResponse:

@@ -482,6 +482,18 @@ class Database:
             "ORDER BY height DESC LIMIT 1", (at_or_before,)
         ).fetchone()
 
+    def get_fee_epochs(self, before_height: Optional[int], limit: int) -> list[sqlite3.Row]:
+        """手数料率の決定（height, used_vsize, fee_by_kb）を height の降順に最大 limit 件。
+        before_height を指定すると、それより小さい height だけ（ページング）"""
+        if before_height is None:
+            return self._conn.execute(
+                "SELECT height, used_vsize, fee_by_kb FROM fee_epoch ORDER BY height DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return self._conn.execute(
+            "SELECT height, used_vsize, fee_by_kb FROM fee_epoch WHERE height < ? "
+            "ORDER BY height DESC LIMIT ?", (before_height, limit)
+        ).fetchall()
+
     def thread_exists(self, thread_id: int) -> bool:
         return self._conn.execute(
             "SELECT 1 FROM thread WHERE thread_id = ?", (thread_id,)

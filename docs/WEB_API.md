@@ -121,6 +121,7 @@ API を公開し、どこに置いた UI からでも（利用者が選んだ AP
 | POST | `/api/v1/tx/broadcast` | 署名済みTXの送信 |
 | GET | `/api/v1/tx/{txid}/thread` | 送った THREAD_CREATE がスレッドになったか（4.8） |
 | GET | `/api/v1/pending` | mempool にある未承認のスレッド作成・レスの予告（4.9） |
+| GET | `/api/v1/feerates` | 手数料率の決定の履歴（直近のエポック。4.10） |
 
 - `/tx/build/*` はサーバーの状態を変えない。リクエストが大きい（UTXO、本文、key-value）ため POST を使う。実際に効果が出るのは broadcast の後。
 - `/tx/check`（testmempoolaccept）は設けない。`sendrawtransaction` が同じ検証を行い、拒否理由を返すため。
@@ -280,6 +281,34 @@ mempool にある、この掲示板の**未承認の** THREAD_CREATE と THREAD_
 - **仕組み**：裏のスレッド（`PendingStatus`）が**5秒**ごとに `getrawmempool`（verbose）を1回呼び、初めて見た Tx だけ `getrawtransaction` で調べる（掲示板の Tx なら、投稿者を知るために前Tx も引く。ノードは `txindex=1`）。調べた結果は、その Tx が mempool にある間は覚えておく。1回に調べる新しい Tx は100件まで（mempool が溢れていても RPC を打ちすぎない。残りは次の確認で）。リクエストは最後の結果を読み、DB で上の検査をするだけで RPC を待たない。
 - 起動時は最初の確認を待たない（ノードの状態の確認を待つ間に済むことが多い。済むまでは `available: false`）。
 
+### 4.10 `GET /api/v1/feerates`
+
+手数料率の調整（`REFERENCE.md` 1.1）の、直近のエポックの決定を新しい順に返す。いまの値と次の値だけなら `/info` の `fee`（4.1）で足りる。推移の表示や確認に使う。
+
+| 引数 | 既定値 | 説明 |
+|---|---|---|
+| `before_height` | なし（最新から） | この高さより前の決定ブロックを返す（前のページは、受け取った最後の `height` を渡す） |
+| `limit` | 30（約1か月） | 1〜100 |
+
+| フィールド | 内容 |
+|---|---|
+| `epochs` | エポックの一覧（`height` の降順） |
+
+各エポック：
+
+| フィールド | 内容 |
+|---|---|
+| `height` | 決定ブロック S の高さ（960 の倍数）。窓は S − 959 から S まで |
+| `fixed` | `true`：決定済み。`false`：窓の途中で、`used_vsize` は途中の値、`fee_by_kb` はいまの使用量のまま決まった場合の予想（`/info` の `next_fee_fixed` が `false` のときの `next_fee_by_kb` と同じ） |
+| `used_vsize` | 窓で有効になった掲示板 Tx の vsize の合計 |
+| `prev_fee_by_kb` | ひとつ前の決定値 R(S − N)。上げ・据え置き・下げの判断に使う |
+| `fee_by_kb` | 決定値 R(S)（wat/kB） |
+| `effective_from` / `effective_to` | `fee_by_kb` が適用される最初と最後の高さ（S ＋ 50、S ＋ 1009）。`effective_from` が `/info` の `height` ＋ 1 より大きければ適用待ち |
+
+- `before_height` を指定しないとき、先頭は窓の途中の予想（`fixed: false`、`height` は次の決定ブロック）。`limit` にはこの1件も含む。
+- 返すのは indexer が読み始めた後の決定だけ（`fee_epoch` テーブル）。それより前の決定はすべて下限（`REFERENCE.md` 1.1 起点について）なので、最古の決定の `prev_fee_by_kb` は下限とする。
+- indexer がまだ1ブロックも処理していなければ `epochs` は空（503 にしない）。
+
 ---
 
 ## 5. TX組み立てAPI（`/tx/build/*`）
@@ -420,6 +449,20 @@ class FeeInfo(BaseModel):   # 手数料率の調整（REFERENCE.md 1.1）
     up_vbytes: int          # 600_000
     down_vbytes: int        # 300_000
     max_fee_by_kb: Wat      # 100_000_000
+
+
+# ---- GET /feerates ----
+class FeeEpoch(BaseModel):
+    height: int             # 決定ブロック S
+    fixed: bool             # False なら窓の途中の予想
+    used_vsize: int
+    prev_fee_by_kb: Wat     # R(S - N)
+    fee_by_kb: Wat          # R(S)
+    effective_from: int     # S + L
+    effective_to: int       # S + N + L - 1
+
+class FeeRatesResponse(BaseModel):
+    epochs: list[FeeEpoch]                # height 降順
 
 
 # ---- GET /threads ----

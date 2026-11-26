@@ -374,6 +374,23 @@ build はサーバーの状態を変えない（何度呼んでもよい）。�
   - `fee_by_kb`：いまの値（次のブロックで要求される値）。
   - `next_fee_by_kb`：次の値。`next_fee_from` の高さから、つまり `next_fee_in` ブロック後（1ブロック約90秒）に変わる。`next_fee_fixed` が `false` ならまだ決まっておらず、いまの書き込み量のまま決まった場合の予想。
   - `epoch_used_vsize` ÷ `up_vbytes` が混み具合の目安。1 を超えたまま `epoch_end` の高さを迎えると、10% 上がる。`down_vbytes` を下回っていれば 10% 下がる。
+  - これまでの推移は `GET /feerates`（下記）。
+
+`GET /feerates?before_height=&limit=30`（1〜100）：手数料率の決定の履歴を新しい順に返す。
+
+```json
+{
+  "epochs": [
+    { "height": 4157760, "fixed": false, "used_vsize": 84320, "prev_fee_by_kb": 1100000,
+      "fee_by_kb": 990000, "effective_from": 4157810, "effective_to": 4158769 },
+    { "height": 4156800, "fixed": true, "used_vsize": 712000, "prev_fee_by_kb": 1000000,
+      "fee_by_kb": 1100000, "effective_from": 4156850, "effective_to": 4157809 }
+  ]
+}
+```
+
+- `height` は決定ブロック（960 の倍数）。そこまでの960ブロックの書き込み量 `used_vsize` で `fee_by_kb` が決まり、`effective_from`〜`effective_to` の高さで使われる。
+- 先頭の `fixed: false` は決定前の予想（`before_height` を付けたときは出ない）。次のページは、最後の `height` を `before_height` に渡す。
 
 | `sync` | 意味 | 読む | 書く（build） |
 |---|---|---|---|

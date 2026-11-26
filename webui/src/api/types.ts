@@ -53,6 +53,21 @@ export interface FeeInfo {
   max_fee_by_kb: Wat;
 }
 
+// GET /feerates（WEB_API.md 4.10）。手数料率の決定の履歴
+export interface FeeEpoch {
+  height: number;           // 決定ブロック S
+  fixed: boolean;           // false：窓の途中の予想
+  used_vsize: number;       // 窓の使用量
+  prev_fee_by_kb: Wat;      // ひとつ前の決定値
+  fee_by_kb: Wat;           // 決定値
+  effective_from: number;   // S + L
+  effective_to: number;     // S + N + L - 1
+}
+
+export interface FeeRatesResponse {
+  epochs: FeeEpoch[];       // height の降順
+}
+
 export interface ThreadSummary {
   thread_id: number;
   title: string;
