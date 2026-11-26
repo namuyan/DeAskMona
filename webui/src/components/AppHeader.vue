@@ -76,8 +76,16 @@ const fee = computed(() => {
 .sync.error { color: var(--error); }
 .settings { font-size: 0.85em; }
 .fee { font-size: 0.85em; color: var(--muted); cursor: help; white-space: nowrap; }
-.congestion::before { content: "●"; margin: 0 2px 0 4px; }
-.congestion.low::before { color: var(--fee-low); }
-.congestion.mid::before { color: var(--fee-mid); }
-.congestion.high::before { color: var(--fee-high); }
+.congestion {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 6px;
+  border: 1.5px solid currentColor;
+  border-radius: 999px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+.congestion.low { color: var(--fee-low); }
+.congestion.mid { color: var(--fee-mid); }
+.congestion.high { color: var(--fee-high); }
 </style>

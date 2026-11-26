@@ -40,7 +40,7 @@ useThreadCreateWatch();
   --error: #c62828;
   --testnet: #8a5a00;
   --fee-low: #1f6feb;     /* 混雑度：下がる（青） */
-  --fee-mid: #d4a017;     /* 据え置き（黄） */
+  --fee-mid: #b8860b;     /* 据え置き（黄） */
   --fee-high: #c62828;    /* 上がる（赤） */
   color-scheme: light dark;
 }
