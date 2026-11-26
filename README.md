@@ -48,7 +48,7 @@ Monacoin の掲示板サイト Askmona の停止（2026-10-22）を受けて、�
 
 | 文書                                           | 内容 | 読む人 |
 |----------------------------------------------|---|---|
-| [REFERENCE.md](docs/REFERENCE.md)            | プロトコル仕様 v1.0。データの配置、メッセージの種類、有効条件、定数 | プロトコルを知りたい人、indexer を実装する人 |
+| [REFERENCE.md](docs/REFERENCE.md)            | プロトコル仕様 v1.2。データの配置、メッセージの種類、有効条件、手数料率の調整、定数 | プロトコルを知りたい人、indexer を実装する人 |
 | [WEB_API_USERGUIDE.md](docs/WEB_API_USERGUIDE.md) | WebAPI の使い方。読む・書く・反映を確かめる・エラーへの対処 | WebAPI を使ってクライアントや bot を作る人 |
 | [WEB_API.md](docs/WEB_API.md)                     | WebAPI の仕様。設計の理由とサーバー側の仕組み、起動と環境変数 | WebAPI を設置する人、改修する人 |
 | [WEBUI.md](docs/WEBUI.md)                         | WebUI の仕様。画面、署名と送信の手順、表示と入力の規則 | UI を実装する人 |
@@ -71,6 +71,7 @@ Monacoin の掲示板サイト Askmona の停止（2026-10-22）を受けて、�
 - 投稿者は、Tx の最初の入力のアドレスです。
 - 順序はすべてチェーン順（ブロック高と、ブロック内の Tx の順）で決まります。
 - 削除・編集はありません。
+- 最低手数料率は、掲示板の書き込み量に応じて約1日（960ブロック）ごとに変わります。書き込みが多いと上がり（最大4倍／回）、少ないと下がります（下限 0.01 MONA/kB、上限は下限の100倍）。
 
 正確な規則は [REFERENCE.md](docs/REFERENCE.md) を参照してください。
 
@@ -161,7 +162,7 @@ cd webui && npm test   # WebUI のテスト
 
 ## 現在の状況
 
-- プロトコル仕様は v1.0 です（[REFERENCE.md](docs/REFERENCE.md)）。未決事項は同 13章にあります。
+- プロトコル仕様は v1.2 です（[REFERENCE.md](docs/REFERENCE.md)）。未決事項は同 13章にあります。
 - WebAPI は v1 ドラフトです（未決事項は [WEB_API.md](docs/WEB_API.md) 11章）。
 - WebUI の現在の制限は [WEBUI.md](docs/WEBUI.md) の付録にあります。
 - 用語：金額の単位は watanabe（wat）です。1 MONA ＝ 100,000,000 wat。

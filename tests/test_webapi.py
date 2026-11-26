@@ -83,7 +83,7 @@ def test_info(client):
         # H + 9 = 3,500,009。ひとつ前の決定ブロックは 3,499,200（決定値は適用済み）、次は 3,500,160
         "fee": {"fee_by_kb": 1_000_000, "next_fee_by_kb": 1_000_000, "next_fee_fixed": False,
                 "next_fee_from": 3_500_210, "next_fee_in": 200, "epoch_end": 3_500_160,
-                "epoch_used_vsize": 0, "up_vbytes": 600_000, "down_vbytes": 300_000,
+                "epoch_used_vsize": 0, "up_vbytes": 200_000, "down_vbytes": 100_000,
                 "max_fee_by_kb": 100_000_000}}
 
 

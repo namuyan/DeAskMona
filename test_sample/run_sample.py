@@ -55,7 +55,7 @@ def cmd_send(sc: Script, args: argparse.Namespace) -> int:
             start = int(os.environ["BBS_START_HEIGHT"])
         if start is None:
             print(f"\n同期を始める高さを --from で指定してください（環境変数 BBS_START_HEIGHT でも可）。\n"
-                  f"この世代（gen02）の掲示板を始めた高さ以下にします。同じタイトルのスレッドはその高さ以降から探します。\n"
+                  f"この世代（gen03）の掲示板を始めた高さ以下にします。同じタイトルのスレッドはその高さ以降から探します。\n"
                   f"まだ何も書いていない世代なら、いまの高さ {tip} でかまいません。")
             return 2
         state.start_height = start

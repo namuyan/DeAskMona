@@ -157,8 +157,8 @@ class FeeInfo(BaseModel):
     epoch_end: int = Field(description="次の決定ブロックの高さ（N の倍数）")
     epoch_used_vsize: int = Field(
         description="現在の窓（ひとつ前の決定ブロックの次から height まで）で有効になった掲示板 Tx の vsize の合計")
-    up_vbytes: int = Field(description="窓の使用量がこれを超えると 10% 上がる（混雑度の目安は epoch_used_vsize ÷ up_vbytes）")
-    down_vbytes: int = Field(description="窓の使用量がこれを下回ると 10% 下がる")
+    up_vbytes: int = Field(description="窓の使用量がこれを超えると上がる（超過が大きいほど大きく上がる。混雑度の目安は epoch_used_vsize ÷ up_vbytes）")
+    down_vbytes: int = Field(description="窓の使用量がこれを下回ると下がる（下回りが大きいほど大きく下がる）")
     max_fee_by_kb: Wat = Field(description="手数料率の上限（下限は min_fee_by_kb）")
 
 

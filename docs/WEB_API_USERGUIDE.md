@@ -360,8 +360,8 @@ build はサーバーの状態を変えない（何度呼んでもよい）。�
     "next_fee_in": 729,
     "epoch_end": 4156800,
     "epoch_used_vsize": 84320,
-    "up_vbytes": 600000,
-    "down_vbytes": 300000,
+    "up_vbytes": 200000,
+    "down_vbytes": 100000,
     "max_fee_by_kb": 100000000
   }
 }
@@ -370,10 +370,10 @@ build はサーバーの状態を変えない（何度呼んでもよい）。�
 - `height` / `blockhash`：API が持っているデータの末尾。**`blockhash` が変わったら新しいブロックが反映された**ので、表示中のデータを読み直す。
 - `pending_rev`：未承認の予告（5.4）が変わるたびに増える。
 - `k`、`max_posts`、`dust`、`min_fee_by_kb`：クライアントで使う定数（`min_fee_by_kb` は手数料率の下限）。
-- `fee`：手数料率（wat/kB）。掲示板の書き込み量に応じて、960ブロック（約1日）ごとに ±10% 動く（下限 `min_fee_by_kb`、上限 `max_fee_by_kb`）。`height` が `null` なら `fee` も `null`。
+- `fee`：手数料率（wat/kB）。掲示板の書き込み量に応じて、960ブロック（約1日）ごとに動く（下限 `min_fee_by_kb`、上限 `max_fee_by_kb`）。書き込みが多いほど大きく上がり（最大 ×4）、少ないほど大きく下がる（最大 ×0.5）。`height` が `null` なら `fee` も `null`。
   - `fee_by_kb`：いまの値（次のブロックで要求される値）。
   - `next_fee_by_kb`：次の値。`next_fee_from` の高さから、つまり `next_fee_in` ブロック後（1ブロック約90秒）に変わる。`next_fee_fixed` が `false` ならまだ決まっておらず、いまの書き込み量のまま決まった場合の予想。
-  - `epoch_used_vsize` ÷ `up_vbytes` が混み具合の目安。1 を超えたまま `epoch_end` の高さを迎えると、10% 上がる。`down_vbytes` を下回っていれば 10% 下がる。
+  - `epoch_used_vsize` ÷ `up_vbytes` が混み具合の目安。1 を超えたまま `epoch_end` の高さを迎えると上がる（150% 超で ×1.5、200% 超で ×2、300% 超で ×3、400% 超で ×4。それ以下は ×1.1）。`down_vbytes` を下回っていれば下がる。`down_vbytes` 以上 `up_vbytes` 以下なら据え置き。
   - これまでの推移は `GET /feerates`（下記）。
 
 `GET /feerates?before_height=&limit=30`（1〜100）：手数料率の決定の履歴を新しい順に返す。
@@ -381,10 +381,10 @@ build はサーバーの状態を変えない（何度呼んでもよい）。�
 ```json
 {
   "epochs": [
-    { "height": 4157760, "fixed": false, "used_vsize": 84320, "prev_fee_by_kb": 1100000,
-      "fee_by_kb": 990000, "effective_from": 4157810, "effective_to": 4158769 },
-    { "height": 4156800, "fixed": true, "used_vsize": 712000, "prev_fee_by_kb": 1000000,
-      "fee_by_kb": 1100000, "effective_from": 4156850, "effective_to": 4157809 }
+    { "height": 4157760, "fixed": false, "used_vsize": 84320, "prev_fee_by_kb": 1500000,
+      "fee_by_kb": 1350000, "effective_from": 4157810, "effective_to": 4158769 },
+    { "height": 4156800, "fixed": true, "used_vsize": 312000, "prev_fee_by_kb": 1000000,
+      "fee_by_kb": 1500000, "effective_from": 4156850, "effective_to": 4157809 }
   ]
 }
 ```

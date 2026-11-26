@@ -5,7 +5,7 @@
 
 | 項目 | 内容 |
 | --- | --- |
-| 世代 | gen02（magic 0xDE02）。gen01 のデータは見えないので、プロフィールも台本で設定し直す |
+| 世代 | gen03（magic 0xDE03）。gen02 までのデータは見えないので、プロフィールも台本で設定し直す（gen02 は破棄、2026-11-27） |
 | 送り方 | 層D と同じ：WebAPI の `/tx/build/*` で組み、wallet で署名し（Mpurse の代わり）、`/tx/broadcast` で送る |
 | 順序 | 台本の「ラウンド」ごとに送り、承認を待って次へ。同じブロックの中の並びは保証されないので、引用・投げ銭の相手は前のラウンドに置く |
 | 時間 | 48ラウンド。1ラウンドにブロック1〜2個分、スレ立て後の K=6 ブロックの待ちを含めて 1.5〜2 時間ほど |
@@ -23,7 +23,7 @@
 | 名前 | 値 |
 | --- | --- |
 | `BBS_NETWORK` | `test` |
-| `BBS_TESTNET_GEN` | `02` |
+| `BBS_TESTNET_GEN` | `03` |
 | `RPC_*` | `jsonrpc.py` と同じ。WebAPI のプロセスにも引き継ぐ |
 | `BBS_START_HEIGHT` | 任意。初回の `send` の `--from` の代わり |
 | `SAMPLE_WALLET` | wallet を複数読み込んでいるときだけ（無ければ `D_WALLET`・`C2_WALLET`） |
@@ -31,7 +31,7 @@
 
 ```shell
 $env:BBS_NETWORK = "test"
-$env:BBS_TESTNET_GEN = "02"
+$env:BBS_TESTNET_GEN = "03"
 ```
 
 ## 3. 実行
@@ -43,7 +43,7 @@ python test_sample/run_sample.py status               # 進み具合
 python test_sample/run_sample.py verify               # 検証だけ
 ```
 
-- `--from` は gen02 の掲示板を始めた高さ以下にする。まだ何も書いていなければ、いまの高さでよい（足りないと `send` が案内する）。
+- `--from` は gen03 の掲示板を始めた高さ以下にする。まだ何も書いていなければ、いまの高さでよい（足りないと `send` が案内する）。
   2回目以降は状態ファイルの値を使う
 - `--yes` で確認のプロンプトを省く。`--script` で別の台本を使う
 - 途中で止めても（Ctrl+C・停電など）、もう一度 `send` を実行すれば続きから再開する
@@ -86,10 +86,10 @@ python test_sample/run_sample.py verify               # 検証だけ
 
 ## 6. 生成物
 
-`state_thread_monacoin_gen02.json`（状態ファイル。送った Tx の txid と署名済み Tx）、`sample_gen02.db`（検証用の DB）、
-`sample_gen02.api.log`（WebAPI のログ）。リポジトリには入れない。
+`state_thread_monacoin_gen03.json`（状態ファイル。送った Tx の txid と署名済み Tx）、`sample_gen03.db`（検証用の DB）、
+`sample_gen03.api.log`（WebAPI のログ）。リポジトリには入れない。
 
 ## 7. WebUI で見る
 
-この DB はスクリプト専用。WebUI で見るときは、常駐の indexer と WebAPI を `BBS_TESTNET_GEN=02`、`BBS_START_HEIGHT` を
+この DB はスクリプト専用。WebUI で見るときは、常駐の indexer と WebAPI を `BBS_TESTNET_GEN=03`、`BBS_START_HEIGHT` を
 `send` の開始高以下にして別の DB で動かす。`verify` の最後に thread_id を表示する。

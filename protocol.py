@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from functools import cached_property
 from io import BytesIO
-from typing import Callable, Optional, Sequence
+from typing import Callable, NamedTuple, Optional, Sequence
 
 from address import Address, Container
 from database import Database, MAX_POSTS_PER_THREAD
@@ -45,9 +45,35 @@ MAX_DECODED_SIZE = 8192
 # 手数料率の調整（仕様 1.1）。メインネットとテストネットで同じ値
 FEE_EPOCH_BLOCKS = 960              # N：エポックの長さ。決定ブロックは高さが N の倍数のブロック
 FEE_APPLY_DELAY = 50                # L：決定ブロック S の決定値は S + L から有効
-FEE_UP_VBYTES = 600_000             # X：窓の使用量がこれを超えると 10% 上げる
-FEE_DOWN_VBYTES = 300_000           # Y：窓の使用量がこれを下回ると 10% 下げる
+FEE_UP_VBYTES = 200_000             # X：窓の使用量がこれを超えると上げる（超過が大きいほど大きく）
+FEE_DOWN_VBYTES = 100_000           # Y：窓の使用量がこれを下回ると下げる（下回りが大きいほど大きく）
 MAXIMUM_FEE_BY_KB = MINIMUM_FEE_BY_KB * 100     # 上限（下限は transaction.MINIMUM_FEE_BY_KB）
+
+
+class FeeStep(NamedTuple):
+    """手数料率の段階。窓の使用量 U が基準値（上げは X、下げは Y）の thr_num/thr_den 倍を超える（下げは下回る）と、
+    手数料率に mul_num/mul_den を掛ける。比較も掛け算も整数だけで行う"""
+    thr_num: int
+    thr_den: int
+    mul_num: int
+    mul_den: int
+
+
+# 上げの階段（仕様 1.1）。大きい閾値から調べ、最初に超えた段を使う。U > X × thr のとき R × mul
+FEE_UP_STEPS = (
+    FeeStep(4, 1, 4, 1),        # U > 4X   → ×4
+    FeeStep(3, 1, 3, 1),        # U > 3X   → ×3
+    FeeStep(2, 1, 2, 1),        # U > 2X   → ×2
+    FeeStep(3, 2, 3, 2),        # U > 1.5X → ×1.5
+    FeeStep(1, 1, 11, 10),      # U > X    → ×1.1
+)
+# 下げの階段（仕様 1.1）。小さい閾値から調べ、最初に下回った段を使う。U < Y × thr のとき R × mul。
+# Y ≤ U ≤ X は据え置き
+FEE_DOWN_STEPS = (
+    FeeStep(1, 5, 1, 2),        # U < 0.2Y → ×0.5
+    FeeStep(1, 2, 7, 10),       # U < 0.5Y → ×0.7
+    FeeStep(1, 1, 9, 10),       # U < Y    → ×0.9
+)
 TITLE_MAX = 96
 KEY_MAX = 252
 # 投稿者として認める scriptPubKey の形式（仕様 第1章）。
@@ -96,12 +122,16 @@ def thread_height(thread_id: int) -> int:
 def next_fee_by_kb(prev: int, used_vsize: int) -> int:
     """決定ブロックでの新しい手数料率（wat/kB）。prev はひとつ前の決定値、used_vsize は窓の使用量。
     整数の切り捨てだけを使う（indexer ごとに結果が食い違わないように）"""
-    if used_vsize > FEE_UP_VBYTES:
-        rate = prev * 11 // 10
-    elif used_vsize < FEE_DOWN_VBYTES:
-        rate = prev * 9 // 10
+    rate = prev
+    for up in FEE_UP_STEPS:
+        if used_vsize * up.thr_den > FEE_UP_VBYTES * up.thr_num:
+            rate = prev * up.mul_num // up.mul_den
+            break
     else:
-        rate = prev
+        for down in FEE_DOWN_STEPS:
+            if used_vsize * down.thr_den < FEE_DOWN_VBYTES * down.thr_num:
+                rate = prev * down.mul_num // down.mul_den
+                break
     if rate < MINIMUM_FEE_BY_KB:
         return MINIMUM_FEE_BY_KB
     if rate > MAXIMUM_FEE_BY_KB:
@@ -490,6 +520,9 @@ __all__ = [
     'FEE_APPLY_DELAY',
     'FEE_UP_VBYTES',
     'FEE_DOWN_VBYTES',
+    'FEE_UP_STEPS',
+    'FEE_DOWN_STEPS',
+    'FeeStep',
     'MAXIMUM_FEE_BY_KB',
     'FeeDecision',
     'next_fee_by_kb',

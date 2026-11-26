@@ -40,7 +40,7 @@ def test_fee_info_estimate(path):
         f = core.fee_info(db, h)
     assert f.fee_by_kb == 2_000_000
     assert f.epoch_used_vsize == 7_000 * 100 and f.epoch_end == S + N
-    assert (f.next_fee_by_kb, f.next_fee_fixed) == (2_200_000, False)      # 700,000 > X
+    assert (f.next_fee_by_kb, f.next_fee_fixed) == (6_000_000, False)      # 700,000 > 3X（X = 200,000）なので ×3
     assert (f.next_fee_from, f.next_fee_in) == (S + N + L, S + N + L - (h + 1))
 
 
@@ -86,7 +86,7 @@ def test_fee_rates_latest(path):
     with make_db(path, h, vsize=7_000, epochs=epochs) as db:
         r = core.list_fee_rates(db, None, 30)
     assert [(e.height, e.fixed, e.prev_fee_by_kb, e.fee_by_kb) for e in r.epochs] == [
-        (S + N, False, 1_089_000, 1_197_900),       # 700,000 > X なので上げる予想
+        (S + N, False, 1_089_000, 3_267_000),       # 700,000 > 3X なので ×3 の予想
         (S, True, 1_210_000, 1_089_000),
         (S - N, True, 1_100_000, 1_210_000),
         (S - 2 * N, True, 1_000_000, 1_100_000),    # 最古の決定の prev は下限

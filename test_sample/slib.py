@@ -28,7 +28,7 @@ def _require_env() -> int:
         sys.exit("BBS_NETWORK=test を設定してください（サンプルはテストネット専用です）")
     gen = os.environ.get("BBS_TESTNET_GEN")
     if not gen:
-        sys.exit("BBS_TESTNET_GEN を設定してください（サンプルは 02）")
+        sys.exit("BBS_TESTNET_GEN を設定してください（サンプルは 03）")
     return int(gen, 16)
 
 

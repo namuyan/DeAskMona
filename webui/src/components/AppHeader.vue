@@ -25,8 +25,8 @@ const fee = computed(() => {
     level: c.level,
     percent: c.percent,
     title: `手数料率 ${formatFeeRate(f.fee_by_kb)} MONA/kB${next}\n`
-      + `混雑度 ${c.percent}%（高さ ${f.epoch_end} までの書き込み量 ÷ 上げる基準。100% を超えると10%上がり、`
-      + `${Math.floor((f.down_vbytes * 100) / f.up_vbytes)}% 未満なら10%下がります）`,
+      + `混雑度 ${c.percent}%（高さ ${f.epoch_end} までの書き込み量 ÷ 上げる基準。100% を超えると上がり（超過が大きいほど大きく）、`
+      + `${Math.floor((f.down_vbytes * 100) / f.up_vbytes)}% 未満なら下がります。その間は据え置き）`,
   };
 });
 </script>

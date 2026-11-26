@@ -157,7 +157,7 @@ DB が空でも、ノードに接続できなくても **200** を返す（同�
 | `next_fee_in` | 現在の `fee_by_kb` が続く残りのブロック数（＝ `next_fee_from` − (`height` ＋ 1)。1ブロック約90秒） |
 | `epoch_end` | 次の決定ブロックの高さ（960 の倍数） |
 | `epoch_used_vsize` | 現在の窓（ひとつ前の決定ブロックの次から `height` まで）で有効になった掲示板 Tx の vsize の合計。混雑度の目安は `epoch_used_vsize` ÷ `up_vbytes` |
-| `up_vbytes`、`down_vbytes` | 窓の使用量がこれを超えると10%上がる（600,000）、下回ると10%下がる（300,000） |
+| `up_vbytes`、`down_vbytes` | 窓の使用量がこれを超えると上がる（200,000）、下回ると下がる（100,000）。超過・下回りが大きいほど大きく変わる（階段は REFERENCE.md 1.1）。その間は据え置き |
 | `max_fee_by_kb` | 手数料率の上限（100,000,000 wat/kB） |
 
 - 値は DB の `fee_epoch` テーブル（決定値）と `block.vsize`（ブロックごとの使用量）から計算する。
@@ -446,8 +446,8 @@ class FeeInfo(BaseModel):   # 手数料率の調整（REFERENCE.md 1.1）
     next_fee_in: int        # next_fee_from - (height + 1)
     epoch_end: int          # 次の決定ブロック
     epoch_used_vsize: int   # 現在の窓の使用量
-    up_vbytes: int          # 600_000
-    down_vbytes: int        # 300_000
+    up_vbytes: int          # 200_000
+    down_vbytes: int        # 100_000
     max_fee_by_kb: Wat      # 100_000_000
 
 
@@ -735,6 +735,11 @@ class PendingResponse(BaseModel):
 - broadcast に段階5（手数料率の検査）を追加した。
 - `database.py`：`block` に `vsize` 列、`fee_epoch` テーブルを追加した（スキーマ v3。DB は作り直す）。
 - `webapi_core.py`：`FeeInfo`、`fee_info()`、`build_fee_by_kb()`、`check_fee_rate()`。`build_thread_create()`・`build_profile_meta()`・`broadcast()` は DB を受け取る。
+
+### 9.10 手数料率の階段（2026-11-27 追加、仕様 v1.2）
+
+- 手数料率の上げ下げを、一律の ±10% から、使用量に応じた階段にした（REFERENCE.md 1.1）。X ＝ 200,000、Y ＝ 100,000（`up_vbytes`・`down_vbytes` の値が変わった）。
+- API の形は変えていない。`next_fee_by_kb` と `/feerates` の予想は、階段で求めた値になる（毎エポック 4X を超えると ×4 なので、1日で大きく上がりうる。`next_fee_fixed` が `true` の間に組み立てれば、高い方の値が使われる）。
 
 ---
 

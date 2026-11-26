@@ -143,15 +143,15 @@ describe("fee", () => {
   });
   const base: FeeInfo = {
     fee_by_kb: 1_000_000, next_fee_by_kb: 1_000_000, next_fee_fixed: false, next_fee_from: 2010,
-    next_fee_in: 9, epoch_end: 1960, epoch_used_vsize: 0, up_vbytes: 600_000, down_vbytes: 300_000,
+    next_fee_in: 9, epoch_end: 1960, epoch_used_vsize: 0, up_vbytes: 200_000, down_vbytes: 100_000,
     max_fee_by_kb: 100_000_000,
   };
   it("混雑度：境界は手数料率の決定と同じ（Y 未満は青、X 超は赤、その間は黄）", () => {
     expect(describeCongestion(base)).toEqual({ level: "low", percent: 0 });
-    expect(describeCongestion({ ...base, epoch_used_vsize: 299_999 }).level).toBe("low");
-    expect(describeCongestion({ ...base, epoch_used_vsize: 300_000 })).toEqual({ level: "mid", percent: 50 });
-    expect(describeCongestion({ ...base, epoch_used_vsize: 600_000 })).toEqual({ level: "mid", percent: 100 });
-    expect(describeCongestion({ ...base, epoch_used_vsize: 600_001 })).toEqual({ level: "high", percent: 100 });
-    expect(describeCongestion({ ...base, epoch_used_vsize: 1_500_000 }).percent).toBe(250);
+    expect(describeCongestion({ ...base, epoch_used_vsize: 99_999 }).level).toBe("low");
+    expect(describeCongestion({ ...base, epoch_used_vsize: 100_000 })).toEqual({ level: "mid", percent: 50 });
+    expect(describeCongestion({ ...base, epoch_used_vsize: 200_000 })).toEqual({ level: "mid", percent: 100 });
+    expect(describeCongestion({ ...base, epoch_used_vsize: 200_001 })).toEqual({ level: "high", percent: 100 });
+    expect(describeCongestion({ ...base, epoch_used_vsize: 500_000 }).percent).toBe(250);
   });
 });
