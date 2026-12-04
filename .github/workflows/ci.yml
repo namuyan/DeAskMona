@@ -1,7 +1,7 @@
 name: CI
 
 # push はすべてのブランチで、pull_request は master 向けだけで動かす。
-# テストネットや実機を使うテスト（test_c2/、test_d/、test_e/、test_scan/、test_sample/）は含めない。
+# テストネットや実機を使うテスト（test_c2/、test_d/、test_e/、test_scan/、test_sample/、test_spam/）は含めない。
 on:
   push:
   pull_request:

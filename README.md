@@ -141,7 +141,7 @@ API の基点は、既定では UI と同じオリジンの `/api/v1` です。�
 | `emoji_checker.py` | 絵文字1個の判定（プロフィールの icon） |
 | `webui/` | WebUI本体 |
 | `tests/` | 単体テスト |
-| `test_c2/`、`test_d/`、`test_e/`、`test_scan/`、`test_sample/` | テストネットや実機を使うテスト |
+| `test_c2/`、`test_d/`、`test_e/`、`test_scan/`、`test_sample/`、`test_spam/` | テストネットや実機を使うテスト |
 
 ## テスト
 
@@ -159,6 +159,7 @@ cd webui && npm test   # WebUI のテスト
 | `test_e/` | Mpurse の実機確認 | `ABOUT_E_TEST.md` |
 | `test_scan/` | チェーンの走査 | `ABOUT_SCAN_TEST.md` |
 | `test_sample/` | サンプルスレッドの作成 | `ABOUT_SAMPLE_TEST.md` |
+| `test_spam/` | テストネットに大量の Tx を流す、手数料率の調整のテスト | `ABOUT_SPAM_TEST.md` |
 
 ## 現在の状況
 
