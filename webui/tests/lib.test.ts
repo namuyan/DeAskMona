@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { FeeInfo } from "@/api/types";
 import { looksLikeP2pkh, shortAddress } from "@/lib/address";
+import { describeCongestion, formatFeeRate } from "@/lib/fee";
 import { formatMona, formatMonaGrouped, monaNumberToWat, parseMona } from "@/lib/money";
 import { classifyNodeRejection, isNodeRejection } from "@/lib/node-errors";
 import { byteLength, charCount, hasForbiddenControl, isWellFormed, normalizeNewlines } from "@/lib/text";
@@ -125,5 +127,31 @@ describe("tx", () => {
   });
   it("txid（Python の hashlib と一致）", async () => {
     expect(await computeTxid(TX)).toBe("47a49c72269e9c8b17b677f5fc61cf53f1f5c7ceef557a6c9eda2c299766cad2");
+  });
+});
+
+describe("fee", () => {
+  it("wat/kB → MONA/kB（小数点以下3桁、末尾の0は付けない）", () => {
+    expect(formatFeeRate(1_000_000)).toBe("0.01");
+    expect(formatFeeRate(1_100_000)).toBe("0.011");
+    expect(formatFeeRate(1_210_000)).toBe("0.012");
+    expect(formatFeeRate(1_464_100)).toBe("0.015");      // 四捨五入
+    expect(formatFeeRate(10_000_000)).toBe("0.1");
+    expect(formatFeeRate(100_000_000)).toBe("1");
+    expect(formatFeeRate(123_456_789)).toBe("1.235");
+    expect(() => formatFeeRate(-1)).toThrow(RangeError);
+  });
+  const base: FeeInfo = {
+    fee_by_kb: 1_000_000, next_fee_by_kb: 1_000_000, next_fee_fixed: false, next_fee_from: 2010,
+    next_fee_in: 9, epoch_end: 1960, epoch_used_vsize: 0, up_vbytes: 200_000, down_vbytes: 100_000,
+    max_fee_by_kb: 100_000_000,
+  };
+  it("混雑度：境界は手数料率の決定と同じ（Y 未満は青、X 超は赤、その間は黄）", () => {
+    expect(describeCongestion(base)).toEqual({ level: "low", percent: 0 });
+    expect(describeCongestion({ ...base, epoch_used_vsize: 99_999 }).level).toBe("low");
+    expect(describeCongestion({ ...base, epoch_used_vsize: 100_000 })).toEqual({ level: "mid", percent: 50 });
+    expect(describeCongestion({ ...base, epoch_used_vsize: 200_000 })).toEqual({ level: "mid", percent: 100 });
+    expect(describeCongestion({ ...base, epoch_used_vsize: 200_001 })).toEqual({ level: "high", percent: 100 });
+    expect(describeCongestion({ ...base, epoch_used_vsize: 500_000 }).percent).toBe(250);
   });
 });

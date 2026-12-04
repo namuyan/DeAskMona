@@ -14,7 +14,7 @@ from typing import Mapping, Optional, Union
 COIN = 100_000_000
 DUST = 78_000                   # wat。投げ銭の下限（WebAPI と同じ）
 POST_MAX_BYTES = 340            # レス本文（UI・WebAPI の制限）
-POST_MIN_CHARS = 10             # レス本文（引用を除く）。サンプルの方針（ブログのコメント欄くらいの長さ）
+POST_MIN_CHARS = 3              # レス本文（引用を除く）。短い相づちも許す（台本の方針。プロトコルの下限は1バイト）
 TITLE_MAX_CHARS = 30
 TITLE_MAX_BYTES = 96
 THREAD_TEXT_MAX_BYTES = 360     # title＋description（区切りの改行を除く）

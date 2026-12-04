@@ -62,7 +62,7 @@ describe("runSign：UTXO が1つだけのアドレスで続けて書き込む", 
     kind: "thread_post", params: { thread_id: 3_000_000, body: "連続" }, returnTo: "/", createdAt: 0, summary: "書き込み",
   };
   const build1: BuildResponse = {
-    unsigned_tx: UNSIGNED, data_size: 11, fee: 219_000, dust_total: 0, tip_amount: 0, total_cost: 219_000, change: 1_000_000, inputs_used: 1,
+    unsigned_tx: UNSIGNED, data_size: 11, fee: 219_000, dust_total: 0, tip_amount: 0, total_cost: 219_000, change: 1_000_000, inputs_used: 1, fee_by_kb: 1_000_000,
   };
 
   function setup() {

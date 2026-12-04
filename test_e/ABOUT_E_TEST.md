@@ -5,19 +5,21 @@ Mpurse でしか分からないこと（WEBUI_private.md の [要確認]）を�
 
 - 名前は層E、個々のテストは E1・E2…（En）と呼ぶ。
 - **テストネット**：公開版の Mpurse にはテストネット版が無いので、別のプロジェクトでテストネットで動く Mpurse を用意した（2026-11-09）。
-  `BBS_NETWORK=test`・`BBS_TESTNET_GEN=02`（magic 0xDE02）。検証用 DB は層C2 の開始高 2973369 から同期する。
+  `BBS_NETWORK=test`・`BBS_TESTNET_GEN=03`（magic 0xDE03）。検証用 DB の開始高は `BBS_START_HEIGHT` で決める（世代 03 の掲示板を始める高さ以下）。
   - 2026-11-10 に世代を 01 から **02** に変えた。仕様 v0.53 で thread_id が「高さ ≪ 6 ｜ 通番」に変わり、世代 01（層C2・D・E2 の途中まで）のデータは
     新しい indexer では番号が変わる（同じブロックの2件目以降のスレッド作成も有効になる）ため。世代 02 には層C2・D のスレッドは無い
     （2-3 以降は 2-2 で立てたスレッドを使う）。古い `e_test_gen02.db` は消してよい
+  - 2026-11-27 に世代を 02 から **03** に変えた。手数料率の調整（仕様 v1.2 の 1.1）で規則が変わり、世代 02 のデータは読み直すと判定が変わりうるため、世代 02 は破棄した。
+    世代 03 には世代 02 のスレッドは無いので、E2 は新しいスレッドから始める
 - **メインネット**：公開版の Mpurse（UTXO の取得は mpchain）。`BBS_NETWORK=main`（magic 0xDEDE）。
   本番の開始高は **4156000**（`BBS_START_HEIGHT`、2026-11-09 決定）で、検証用 DB もここから同期する。
-- 同じプログラムがどちらでも動く。記録・DB はネットワークごとに分かれる（`e1_results_main.json` / `e1_results_test_gen02.json`、
-  `e_main.db` / `e_test_gen02.db`）。
+- 同じプログラムがどちらでも動く。記録・DB はネットワークごとに分かれる（`e1_results_main.json` / `e1_results_test_gen03.json`、
+  `e_main.db` / `e_test_gen03.db`）。
 
 | 名前 | 内容 | 送信 | 費用 | 状態 |
 |---|---|---|---|---|
 | E1 | Mpurse 単体：アドレス・UTXO の取得・署名（送信せず、ノードの `testmempoolaccept` で検証） | なし | 0 | テストネットで PASS（2026-11-09、1.8）。拒否の形・照合・メインネットは未 |
-| E2 | WebUI を通した往復（`/sign` → broadcast → indexer → 表示、UTXO の取り直し・連続投稿） | 10件前後 | テストネットのみ | 世代 01 で途中まで実施（2.4）。**世代 02 でやり直す**（2026-11-10、仕様 v0.53） |
+| E2 | WebUI を通した往復（`/sign` → broadcast → indexer → 表示、UTXO の取り直し・連続投稿） | 10件前後 | テストネットのみ | 世代 01 で途中まで実施（2.4）。**世代 03 でやり直す**（2026-11-27、世代 02 は破棄）（2026-11-10、仕様 v0.53） |
 | E3 | 操作のタイミング（約30秒の接続切れ、署名の拒否、アドレスの切り替え、Android の Firefox） | 少し | 少し | 未着手 |
 
 ---
@@ -49,7 +51,7 @@ WebAPI に渡す RPC は `sendrawtransaction` を拒否するので、ページ�
 
 ```powershell
 $env:BBS_NETWORK = "test"
-$env:BBS_TESTNET_GEN = "02"
+$env:BBS_TESTNET_GEN = "03"
 python test_e/run_e.py e1            # 検証用 DB を同期してから、https://localhost:8443/e1/ を開く
 python test_e/run_e.py e1 report     # 記録を PASS / FAIL で表示
 ```
@@ -147,12 +149,12 @@ WebUI（Vite の開発サーバー）と Mpurse で、実際に書き込みを�
 
 ```
 ブラウザ（Mpurse） ─HTTPS─► Vite（npm run dev） ─HTTP /api─► WebAPI（run_e.py e2、127.0.0.1:8000） ─► monacoind
-                                                                   └ 検証用 DB（e_test_gen02.db）を裏で同期
+                                                                   └ 検証用 DB（e_test_gen03.db）を裏で同期
 ```
 
 - `run_e.py e2` は、検証用の DB を同期し続けながら WebAPI を HTTP で動かす。Vite の `API_TARGET`（既定 `http://127.0.0.1:8000`）と同じポートにする。
   別に `uvicorn webapi:app` を 8000 で動かしていたら止めておく
-- WebAPI に渡す RPC は `sendrawtransaction` を**実際に送り**、Tx と結果（ノードの拒否の文言を含む）を `test_e/e2_results_test_gen02.json` に記録する
+- WebAPI に渡す RPC は `sendrawtransaction` を**実際に送り**、Tx と結果（ノードの拒否の文言を含む）を `test_e/e2_results_test_gen03.json` に記録する
 - `run_e.py e2 report`：記録した Tx ごとに、ノードにあるか・承認されたか・承認後に掲示板（検証用 DB）の期待のテーブルに入ったかを判定する。
   前に送った書き込みの出力（お釣り）を使ったか、そのとき未承認だったか（＝Mpurse が未承認のお釣りを返したか）も表示する
 - 画面の見た目・動き（お知らせの帯、戻り先、自動更新など）は、ページを操作しながら確かめて控えておく（下の表の「画面で見ること」）
@@ -168,7 +170,7 @@ WebUI（Vite の開発サーバー）と Mpurse で、実際に書き込みを�
 
 ```powershell
 $env:BBS_NETWORK = "test"
-$env:BBS_TESTNET_GEN = "02"
+$env:BBS_TESTNET_GEN = "03"
 python test_e/run_e.py e2            # 検証用 DB を同期し、WebAPI を 127.0.0.1:8000 で動かす。終わったら Ctrl+C
 # 別のターミナルで WebUI のフォルダに移り
 npm run dev                          # 表示された https://localhost:5173/ などを開く
@@ -234,7 +236,7 @@ python test_e/run_e.py e2 report
 
 ### 2.5 記録
 
-`test_e/e2_results_test_gen02.json`：送った Tx（hex）・送信時の末尾・ノードの応答。テストネットなので共有してよいが、プロジェクトには上げない。
+`test_e/e2_results_test_gen03.json`：送った Tx（hex）・送信時の末尾・ノードの応答。テストネットなので共有してよいが、プロジェクトには上げない。
 やり直すときは消す（送った Tx はチェーンに残るので、検証用 DB には残る）。
 
 ## 3. E3：操作のタイミング（未着手）

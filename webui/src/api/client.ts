@@ -6,7 +6,7 @@
 //   別オリジンの API は CORS を開いている必要がある（WEB_API.md 2.7）
 
 import type {
-  BeforePage, BroadcastResponse, BuildRequest, BuildResponse, InfoResponse, PendingResponse, PostResponse,
+  BeforePage, BroadcastResponse, BuildRequest, BuildResponse, FeeRatesResponse, InfoResponse, PendingResponse, PostResponse,
   PostsPage, PostsResponse, SignKind, ThreadCreateStatus, ThreadDetail, ThreadsResponse, TipsResponse,
   UserResponse,
 } from "./types";
@@ -161,6 +161,8 @@ export function createApiClient(opts: ApiClientOptions = {}) {
     getThreadCreateStatus: (txid: string) =>
       get<ThreadCreateStatus>(`/tx/${encodeURIComponent(txid)}/thread`),
     getPending: () => get<PendingResponse>("/pending"),
+    getFeeRates: (p: { beforeHeight?: number; limit?: number } = {}) =>
+      get<FeeRatesResponse>("/feerates", { before_height: p.beforeHeight, limit: p.limit }),
     broadcast: (signedTx: string) =>
       post<BroadcastResponse>("/tx/broadcast", { signed_tx: signedTx }, t.broadcast),
   };

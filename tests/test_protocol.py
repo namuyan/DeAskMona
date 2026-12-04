@@ -112,6 +112,14 @@ class FakeDB:
         self.posts = []
         self.tips = []
         self.profiles = []
+        self.fee_epochs = {}        # 決定ブロックの高さ -> fee_by_kb（手数料率の調整）
+
+    def get_fee_epoch(self, at_or_before):
+        hs = [h for h in self.fee_epochs if h <= at_or_before]
+        if not hs:
+            return None
+        n = max(hs)
+        return {"height": n, "used_vsize": 0, "fee_by_kb": self.fee_epochs[n]}
 
     def thread_exists(self, tid):
         return tid in self.threads

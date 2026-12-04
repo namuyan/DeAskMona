@@ -142,7 +142,7 @@ describe("sync", () => {
   const base: InfoResponse = {
     network: "test", magic: "de01", height: 100, blockhash: "00".repeat(32),
     node: { height: 100, blockhash: "00".repeat(32), initial_block_download: false },
-    behind: 0, sync: "synced", pending_rev: 0, k: 6, max_posts: 1000, dust: 78_000, min_fee_by_kb: 1_000_000,
+    behind: 0, sync: "synced", pending_rev: 0, k: 6, max_posts: 1000, dust: 78_000, min_fee_by_kb: 1_000_000, fee: null,
   };
   it("状態ごとの表示", () => {
     expect(describeSync(null, false)).toEqual({ text: "読み込み中", level: "warn" });

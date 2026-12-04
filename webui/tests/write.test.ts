@@ -80,7 +80,7 @@ describe("sign-errors", () => {
   it("送れたか分からないときは送り直せる", () => {
     const v = describeSignError({
       kind: "broadcast_unknown", failure: { kind: "network", timedOut: true }, signedTx: "00",
-      build: { unsigned_tx: "", data_size: 0, fee: 0, dust_total: 0, tip_amount: 0, total_cost: 0, change: 1_000_000, inputs_used: 1 },
+      build: { unsigned_tx: "", data_size: 0, fee: 0, dust_total: 0, tip_amount: 0, total_cost: 0, change: 1_000_000, inputs_used: 1, fee_by_kb: 1_000_000 },
       address: "m",
     });
     expect(v.actions).toEqual(["rebroadcast", "back"]);

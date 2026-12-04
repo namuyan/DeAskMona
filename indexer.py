@@ -32,7 +32,8 @@ from typing import Optional
 from database import Database
 from jsonrpc import rpc
 from network import get_network
-from protocol import Protocol, TxContext, make_magic, is_candidate_first_output
+from protocol import (FEE_APPLY_DELAY, Protocol, TxContext, apply_fee_decision, is_candidate_first_output,
+                      make_magic)
 from txobj import Txid
 
 log = logging.getLogger("indexer")
@@ -165,11 +166,8 @@ class Indexer:
         timestamp = block["time"]
         applied: dict[str, int] = {}
 
-        self.protocol.dirty_threads.clear()
+        self.protocol.reset_block()
         with self.db.block_transaction():
-            # blockhash は RPC表記（16進テキスト）のバイト列をそのまま保存する
-            self.db.insert_block(height, bytes.fromhex(blockhash))
-
             # Txは必ずチェーン順（txindex の昇順）に処理する
             for txindex, tx in enumerate(txs):
                 ctx = self._build_context(height, txindex, tx, timestamp, resolver)
@@ -184,6 +182,16 @@ class Indexer:
             if dirty and not self.db.update_thread_pos(dirty):
                 raise RuntimeError(f"thread position update failed at {height}: {dirty}")
 
+            # blockhash は RPC表記（16進テキスト）のバイト列をそのまま保存する。
+            # vsize は有効になった Tx の合計（手数料率の調整の使用量。仕様 1.1）
+            self.db.insert_block(height, bytes.fromhex(blockhash), self.protocol.take_block_vsize())
+            # 決定ブロックなら次の手数料率を決める（このブロックの使用量を含めて数える）
+            decision = apply_fee_decision(self.db, height)
+
+        if decision is not None:
+            log.info("fee epoch %d: used=%d vB, fee_by_kb %d -> %d (effective from %d)",
+                     decision.height, decision.used_vsize, decision.prev, decision.fee_by_kb,
+                     decision.height + FEE_APPLY_DELAY)
         if applied:
             log.info("block %d: %s", height, applied)
         elif height % 1000 == 0:
@@ -202,7 +210,7 @@ class Indexer:
         outputs = [(first, to_wat(vout[0]["value"]))]
         outputs += [(bytes.fromhex(o["scriptPubKey"]["hex"]), to_wat(o["value"])) for o in vout[1:]]
         inputs = [(Txid.fromhex(i["txid"]), i["vout"]) for i in vin]
-        # vsize は最低手数料率の判定に使う。無ければ KeyError で止まる（indexer ごとに判定が食い違うよりよい）
+        # vsize は手数料率の判定と、手数料率の調整の使用量に使う。無ければ KeyError で止まる（indexer ごとに判定が食い違うよりよい）
         return TxContext(height, txindex, Txid.fromhex(tx["txid"]), timestamp,
                          outputs, inputs, resolver, int(tx["vsize"]))
 

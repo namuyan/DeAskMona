@@ -297,9 +297,11 @@ def check_signed(data: JsonDict) -> Checks:
         raise RuntimeError({"code": -1, "message": f"E1 では {method} を呼ばない"})
 
     try:
-        r = core.broadcast(webapi.config_from_env(), core.BroadcastRequest(signed_tx=hx), no_send)
+        # 手数料率の検査（段階5）は gettxout を呼ぶ。ここでは答えないので、検査は飛ばされる（ノードに任せる）
+        with Database(DB_PATH) as db:
+            r = core.broadcast(db, webapi.config_from_env(), core.BroadcastRequest(signed_tx=hx), no_send)
         c.ok("WebAPI の broadcast の検査（サイズ・構造・署名・データストリーム）を通る（送信はしない）",
-             r.txid == txid and sent == ["sendrawtransaction"])
+             r.txid == txid and sent[-1:] == ["sendrawtransaction"])
     except core.ApiError as e:
         c.ok("WebAPI の broadcast の検査（サイズ・構造・署名・データストリーム）を通る（送信はしない）", False,
              f"{e.status} {e.detail}")

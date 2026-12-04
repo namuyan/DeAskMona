@@ -4,6 +4,8 @@
   network.py は import 時に BBS_NETWORK を読むので、run_sample.py は send などのコマンドで最初に slib を import する。
 * テストはフォルダごとに独立させる方針なので、test_d/dlib.py から必要な部品だけを写した（test_d は import しない）。
 * 署名は Mpurse の代わりに monacoind の wallet（signrawtransactionwithwallet）で行う。
+* UTXO は Mpurse と同じ Monaparty のサーバー（SAMPLE_UTXO_API、既定はテストネットの _t_api）から取る。
+  SAMPLE_UTXO_API=wallet なら、wallet の listunspent を使う。
 """
 from __future__ import annotations
 
@@ -56,6 +58,8 @@ FEE_BY_KB = MINIMUM_FEE_BY_KB
 K = 6
 POLL = float(os.environ.get("SAMPLE_POLL", "15"))
 WALLET = os.environ.get("SAMPLE_WALLET", os.environ.get("D_WALLET", os.environ.get("C2_WALLET", "")))
+UTXO_API = os.environ.get("SAMPLE_UTXO_API", "https://testnet-monapa.electrum-mona.org/_t_api")
+COINBASE_MATURITY = 100
 
 
 # ================================================================================
@@ -256,22 +260,65 @@ class Utxo:
         return {"txid": self.txid, "vout": self.vout, "value": self.value}
 
 
-def unspent(user: User, min_value: int, exclude: set[str], minconf: int = 1) -> list[Utxo]:
-    """wallet の UTXO（小さい順）。exclude の outpoint は除く"""
+_utxo_http = requests.Session()
+
+
+def _api_txouts(addr: str, unconfirmed: bool) -> list[JsonDict]:
+    """Monaparty のサーバーの get_unspent_txouts（Mpurse の counterParty() と同じく proxy_to_counterpartyd で呼ぶ）。
+    各項目は {txid, vout, value(wat), amount(MONA), confirmations, height, coinbase(0/1)}"""
+    payload = {"jsonrpc": "2.0", "id": 0, "method": "proxy_to_counterpartyd",
+               "params": {"method": "get_unspent_txouts",
+                          "params": {"address": addr, "unconfirmed": unconfirmed}}}
+    try:
+        r = _utxo_http.post(UTXO_API, json=payload, timeout=60)
+    except (requests.ConnectionError, requests.Timeout) as e:
+        raise RuntimeError(f"UTXO の API（{UTXO_API}）に接続できません: {e}") from None
+    if r.status_code != 200:
+        raise RuntimeError(f"UTXO の API（{UTXO_API}）が {r.status_code} を返しました: {r.text[:200]}")
+    d = obj(json.loads(r.text, parse_float=Decimal))
+    if d.get("error") is not None:
+        raise RuntimeError(f"UTXO の API（{UTXO_API}）のエラー: {d['error']}")
+    return [obj(x) for x in arr(d.get("result"))]
+
+
+def _api_unspent(user: User, minconf: int) -> list[Utxo]:
+    out: list[Utxo] = []
+    for d in _api_txouts(user.addr, unconfirmed=minconf < 1):
+        conf = num(d.get("confirmations", 0))
+        if conf < minconf:
+            continue
+        if d.get("coinbase") in (1, True) and conf < COINBASE_MATURITY:
+            continue
+        value = num(d["value"])
+        if "amount" in d and to_wat(d["amount"]) != value:
+            raise RuntimeError(f"UTXO の API の value と amount が一致しません: {d}")
+        out.append(Utxo(text(d["txid"]).lower(), num(d["vout"]), value))
+    return out
+
+
+def _wallet_unspent(user: User, minconf: int) -> list[Utxo]:
     rows = arr(wallet("listunspent", [minconf, 9_999_999, [user.addr]]))
     out: list[Utxo] = []
     for r in rows:
         d = obj(r)
         if d.get("spendable", True) is False:
             continue
-        u = Utxo(text(d["txid"]), num(d["vout"]), to_wat(d["amount"]))
-        if u.value >= min_value and u.outpoint not in exclude:
-            out.append(u)
+        out.append(Utxo(text(d["txid"]), num(d["vout"]), to_wat(d["amount"])))
+    return out
+
+
+def unspent(user: User, min_value: int, exclude: set[str], minconf: int = 1) -> list[Utxo]:
+    """UTXO（小さい順）。exclude の outpoint は除く。取得元は SAMPLE_UTXO_API（wallet なら listunspent）"""
+    if UTXO_API == "wallet":
+        rows = _wallet_unspent(user, minconf)
+    else:
+        rows = _api_unspent(user, minconf)
+    out = [u for u in rows if u.value >= min_value and u.outpoint not in exclude]
     return sorted(out, key=lambda u: (u.value, u.outpoint))
 
 
 def unconfirmed_outputs(user: User) -> int:
-    """未承認の出力の数（送った Tx のお釣りが承認待ちかどうかの目安）"""
+    """未承認の出力の数（送った Tx のお釣りが承認待ちかどうかの目安。UTXO の API は未承認を返さないので wallet で見る）"""
     return len(arr(wallet("listunspent", [0, 0, [user.addr]])))
 
 
@@ -297,6 +344,7 @@ def preflight() -> int:
     for u in USERS:
         if not obj(wallet("getaddressinfo", [u.addr])).get("ismine"):
             sys.exit(f"{u.name}（{u.addr}）の鍵が wallet にありません")
+    print(f"UTXO の取得元: {UTXO_API}")
     return num(info["blocks"])
 
 

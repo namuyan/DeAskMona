@@ -70,7 +70,7 @@ def test_openapi_paths(client):
         f"{API}/tx/build/thread_create", f"{API}/tx/build/thread_meta",
         f"{API}/tx/build/thread_post", f"{API}/tx/build/thread_tipping",
         f"{API}/tx/build/profile_meta", f"{API}/tx/broadcast", f"{API}/tx/{{txid}}/thread",
-        f"{API}/pending",
+        f"{API}/pending", f"{API}/feerates",
     }
 
 
@@ -79,7 +79,12 @@ def test_info(client):
         "network": "main", "magic": "dede", "height": H + 9, "blockhash": block_hash(H + 9),
         "node": {"height": H + 9, "blockhash": block_hash(H + 9), "initial_block_download": False},
         "behind": 0, "sync": "synced", "pending_rev": 0,
-        "k": 6, "max_posts": 1000, "dust": 78_000, "min_fee_by_kb": 1_000_000}
+        "k": 6, "max_posts": 1000, "dust": 78_000, "min_fee_by_kb": 1_000_000,
+        # H + 9 = 3,500,009。ひとつ前の決定ブロックは 3,499,200（決定値は適用済み）、次は 3,500,160
+        "fee": {"fee_by_kb": 1_000_000, "next_fee_by_kb": 1_000_000, "next_fee_fixed": False,
+                "next_fee_from": 3_500_210, "next_fee_in": 200, "epoch_end": 3_500_160,
+                "epoch_used_vsize": 0, "up_vbytes": 200_000, "down_vbytes": 100_000,
+                "max_fee_by_kb": 100_000_000}}
 
 
 def test_info_node_down_and_empty_db(tmp_path):
@@ -105,6 +110,10 @@ def test_read_endpoints(client):
     assert client.get(f"{API}/thread/{T}/post/{stxid.upper()}").json()["post"]["no"] == 1
     assert client.get(f"{API}/user/{MOCHA.encode()}").json()["tip_sent_total"] == 100_000
     assert len(client.get(f"{API}/user/{MOCHA.encode()}/tips").json()["tips"]) == 1
+    # H + 9 は窓の途中。DB に決定は無いので、窓の途中の予想だけ
+    assert client.get(f"{API}/feerates").json() == {"epochs": [
+        {"height": 3_500_160, "fixed": False, "used_vsize": 0, "prev_fee_by_kb": 1_000_000,
+         "fee_by_kb": 1_000_000, "effective_from": 3_500_210, "effective_to": 3_501_169}]}
 
 
 @pytest.mark.parametrize("path, params, status", [
@@ -120,6 +129,10 @@ def test_read_endpoints(client):
     ("/threads", {"before_pos": 2 ** 63}, 422),                 # pos の上限（B-2）
     (f"/thread/{T}/posts", {"after_pos": 2 ** 63}, 422),
     ("/tx/zz/thread", {}, 422),
+    ("/feerates", {"limit": 0}, 422),
+    ("/feerates", {"limit": 101}, 422),
+    ("/feerates", {"before_height": -1}, 422),
+    ("/feerates", {"before_height": 2 ** 63}, 422),
 ])
 def test_read_errors(client, path, params, status):
     r = client.get(API + path, params=params)
@@ -380,7 +393,7 @@ def test_get_db_reads_one_snapshot(db_path):
         assert db.get_latest_block()["height"] == H + 9
         with Database(db_path) as w:                    # indexer が次のブロックを書いた
             with w.block_transaction():
-                w.insert_block(H + 10, bytes(32))
+                w.insert_block(H + 10, bytes(32), 0)
         assert db.get_latest_block()["height"] == H + 9  # 同じリクエストの中では変わらない
     finally:
         gen.close()

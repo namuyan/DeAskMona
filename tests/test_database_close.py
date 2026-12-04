@@ -61,6 +61,6 @@ def test_successful_open_keeps_connection(tmp_path, made):
     p = tmp_path / "ok.db"
     with Database(p) as w:
         with w.block_transaction():
-            w.insert_block(1, bytes(32))
+            w.insert_block(1, bytes(32), 0)
     with Database(p, readonly=True) as r:
         assert r.get_latest_block()["height"] == 1

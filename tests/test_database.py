@@ -81,7 +81,7 @@ def test_schema_created(db):
 def test_reopen_keeps_data(tmp_path):
     p = tmp_path / "t.db"
     with Database(p) as d:
-        write(d, d.insert_block, 1, bytes(32))
+        write(d, d.insert_block, 1, bytes(32), 0)
     with Database(p) as d:
         assert d.get_latest_block()["height"] == 1
 
@@ -102,7 +102,7 @@ def test_schema_version_mismatch(tmp_path):
 def test_readonly_reads_but_cannot_write(tmp_path):
     p = tmp_path / "t.db"
     with Database(p) as d:
-        write(d, d.insert_block, 5, b"\x01" * 32)
+        write(d, d.insert_block, 5, b"\x01" * 32, 0)
     with Database(p, readonly=True) as ro:
         assert ro.get_block_hash(5) == b"\x01" * 32
         with pytest.raises(RuntimeError):
@@ -121,7 +121,7 @@ def test_readonly_other_thread(tmp_path):
     """check_same_thread=False なら、作成したスレッド以外から使える（WebAPI の依存と本体）"""
     p = tmp_path / "t.db"
     with Database(p) as d:
-        write(d, d.insert_block, 7, b"\x07" * 32)
+        write(d, d.insert_block, 7, b"\x07" * 32, 0)
     results = []
 
     def use(ro):
@@ -148,7 +148,7 @@ def test_readonly_other_thread(tmp_path):
 
 def test_write_outside_transaction(db):
     with pytest.raises(RuntimeError):
-        db.insert_block(1, bytes(32))
+        db.insert_block(1, bytes(32), 0)
 
 
 class Boom(Exception):
@@ -159,7 +159,7 @@ def test_transaction_rollback_on_error(db):
     """トランザクション内で例外が出たら、それまでの書き込みは残らない"""
     with pytest.raises(Boom):
         with db.block_transaction():
-            db.insert_block(1, bytes(32))
+            db.insert_block(1, bytes(32), 0)
             raise Boom
     assert db.get_latest_block() is None
     assert not db._conn.in_transaction
@@ -177,8 +177,8 @@ def test_nested_transaction_rejected(db):
 def test_blocks(db):
     assert db.get_latest_block() is None
     with db.block_transaction():
-        db.insert_block(10, b"\x0a" * 32)
-        db.insert_block(11, b"\x0b" * 32)
+        db.insert_block(10, b"\x0a" * 32, 0)
+        db.insert_block(11, b"\x0b" * 32, 0)
     latest = db.get_latest_block()
     assert (latest["height"], latest["blockhash"]) == (11, b"\x0b" * 32)
     assert db.get_block_hash(10) == b"\x0a" * 32
@@ -186,11 +186,11 @@ def test_blocks(db):
 
 
 def test_block_duplicate_and_bad_hash(db):
-    write(db, db.insert_block, 1, bytes(32))
+    write(db, db.insert_block, 1, bytes(32), 0)
     with pytest.raises(sqlite3.IntegrityError):
-        write(db, db.insert_block, 1, bytes(32))
+        write(db, db.insert_block, 1, bytes(32), 0)
     with pytest.raises(sqlite3.IntegrityError):
-        write(db, db.insert_block, 2, bytes(31))
+        write(db, db.insert_block, 2, bytes(31), 0)
 
 
 # ---- thread / thread_meta ------------------------------------------------------------
@@ -611,7 +611,7 @@ def test_get_profile_values_many_authors(db):
 def test_rollback_to(db):
     with db.block_transaction():
         for h in range(100, 131):
-            db.insert_block(h, bytes([h % 256]) * 32)
+            db.insert_block(h, bytes([h % 256]) * 32, 0)
     make_thread(db, 100, 1)
     make_thread(db, 125, 1)
     add_post(db, 100, 110, 1)
@@ -636,7 +636,7 @@ def test_rollback_to(db):
 
 
 def test_rollback_to_before_everything(db):
-    write(db, db.insert_block, 100, bytes(32))
+    write(db, db.insert_block, 100, bytes(32), 0)
     make_thread(db, 100, 1)
     add_post(db, 100, 106, 1)
     write(db, db.rollback_to, 99)
