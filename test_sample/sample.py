@@ -20,7 +20,7 @@ from slib import (GEN, HERE, K, MAGIC, POLL, TESTNET_GEN, USER_BY_NAME, ApiServe
 DB_PATH = HERE / f"sample_{GEN}.db"
 LOG_PATH = HERE / f"sample_{GEN}.api.log"
 MIN_UTXO = 1_000_000            # 0.01 MONA 未満の UTXO は候補にしない
-MAX_CANDIDATES = 10
+MAX_CANDIDATES = 50             # WebAPI の候補の上限（1〜50件）。投げ銭（最大 0.7974 MONA）が小さい UTXO の束でも払えるように
 SPLIT_VALUE = 50_000_000        # 準備の Tx で作る UTXO の額（0.5 MONA）
 MARGIN = 5_000_000              # 残高の確認の余裕（0.05 MONA）
 KIND_LABEL = {"thread_create": "スレ立て", "profile_meta": "プロフィール", "thread_post": "レス",
@@ -279,7 +279,7 @@ class Runner:
             raise RuntimeError(f"{user.name}: 使える承認済みの UTXO がありません")
         return us[-MAX_CANDIDATES:]
 
-    def need_per_user(self) -> dict[str, int]:
+    def txs_per_round(self) -> dict[str, int]:
         """残りのラウンドで、1ラウンドに同じアカウントが送る Tx の最大数"""
         need: dict[str, int] = {}
         for r in self.script.rounds:
@@ -293,29 +293,43 @@ class Runner:
                 need[a] = max(need.get(a, 0), n)
         return need
 
-    def cost_per_user(self) -> dict[str, int]:
-        """残りの送信に要る額の概算（wat）"""
-        cost: dict[str, int] = {}
-        for e in self.script.entries():
-            if self.state.done(e.key):
-                continue
-            if isinstance(e, PostEntry):
-                fee, dust = estimate_post_cost(body_bytes(e.body) + POST_OVERHEAD)
-                c = fee + dust
-            elif isinstance(e, TipEntry):
-                c = e.amount + 300_000
-            else:
-                c = 600_000
-            cost[e.author] = cost.get(e.author, 0) + c
-        return cost
+    def entry_cost(self, e: Entry) -> int:
+        """1件を送るのに出ていく額の概算（wat）。投げ銭は額を含む"""
+        if isinstance(e, PostEntry):
+            fee, dust = estimate_post_cost(body_bytes(e.body) + POST_OVERHEAD)
+            return fee + dust
+        if isinstance(e, TipEntry):
+            return e.amount + 300_000
+        return 600_000
+
+    def need_per_user(self) -> dict[str, int]:
+        """残りの送信に要る手持ちの概算（wat）。
+        受け取った投げ銭は次のラウンドから使えるものとして、台本の順に出入りを追い、いちばん減った時点の額を返す
+        （投げ銭はアカウントの間を動くだけなので、合計ではなく途中の最大の持ち出しで見る）"""
+        authors = {p.label: p.author for p in self.script.posts()}
+        balance: dict[str, int] = {}
+        lowest: dict[str, int] = {}
+        for r in self.script.rounds:
+            received: dict[str, int] = {}
+            for e in r.entries:
+                if self.state.done(e.key):
+                    continue
+                balance[e.author] = balance.get(e.author, 0) - self.entry_cost(e)
+                lowest[e.author] = min(lowest.get(e.author, 0), balance[e.author])
+                if isinstance(e, TipEntry):
+                    to = authors[e.target]
+                    received[to] = received.get(to, 0) + e.amount
+            for name, amount in received.items():
+                balance[name] = balance.get(name, 0) + amount
+        return {name: -low for name, low in lowest.items()}
 
     def check_balance(self) -> bool:
         ok = True
-        cost = self.cost_per_user()
+        need = self.need_per_user()
         for name in sorted(self.script.authors()):
             u = self.user(name)
             have = sum(x.value for x in unspent(u, 0, set(), minconf=0))
-            want = cost.get(name, 0) + MARGIN
+            want = need.get(name, 0) + MARGIN
             mark = "OK" if have >= want else "不足"
             print(f"  {name:<7} 残高 {have / COIN:.8f} MONA  必要（概算）{want / COIN:.4f} MONA  {mark}")
             ok = ok and have >= want
@@ -323,7 +337,7 @@ class Runner:
 
     def prepare_utxos(self) -> None:
         """1ラウンドに同じアカウントが複数の Tx を送れるよう、承認済みの UTXO の数を揃える"""
-        need = self.need_per_user()
+        need = self.txs_per_round()
         sent: dict[str, str] = {}
         for name, n in sorted(need.items()):
             u = self.user(name)
