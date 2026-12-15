@@ -4,7 +4,7 @@ import { ApiFailure } from "@/api/client";
 import type { InfoResponse, PendingResponse, Post, ThreadSummary } from "@/api/types";
 import { describeReadError, RETRY_DELAYS_MS } from "@/lib/errors";
 import {
-  anchorOwners, blocksUntilPostable, hasOlder, mergePosts, oldestByStxid, olderLimitToReach,
+  anchorOwners, blocksUntilPostable, hasOlder, mergePosts, oldestByStxid, olderLimitToReach, otherPostsWithStxid,
 } from "@/lib/posts";
 import { pendingChanged, pendingPostsOf, pendingThreads } from "@/lib/pending";
 import { QuoteResolver } from "@/lib/quote";
@@ -57,6 +57,17 @@ describe("posts", () => {
     expect(blocksUntilPostable(106, 100)).toBe(5);
     expect(blocksUntilPostable(106, 105)).toBe(0);              // 次のブロック（106）から有効
     expect(blocksUntilPostable(106, 200)).toBe(0);
+  });
+});
+
+describe("otherPostsWithStxid", () => {
+  it("stxid が同じ別のレスを数える（引用ポップアップの注意書き）", () => {
+    const a = post(1, "aaaaaaaa");                  // 先回りされた最古のレス
+    const b = post(5, "aaaaaaaa");                  // 本来の引用先
+    const c = post(7, "bbbbbbbb");
+    expect(otherPostsWithStxid([a, b, c], "aaaaaaaa", a.pos)).toBe(1);
+    expect(otherPostsWithStxid([a, c], "aaaaaaaa", a.pos)).toBe(0);
+    expect(otherPostsWithStxid([b, c], "aaaaaaaa", a.pos)).toBe(1);   // 引用先を API で取ってきた場合
   });
 });
 

@@ -9,6 +9,8 @@ import PostBody from "./PostBody.vue";
 
 const props = defineProps<{
   state: QuotePopupState;
+  /** 読み込み済みの範囲で、stxid が同じ別のレスの件数（引用は最古のレスを指す） */
+  duplicates?: number;
   /** アンカーの位置（getBoundingClientRect の値） */
   rect: { top: number; bottom: number; left: number };
 }>();
@@ -48,6 +50,9 @@ const style = computed(() => {
         <AuthorName :address="props.state.post.author" />
         <time class="quote-time">{{ formatBlockTime(props.state.post.timestamp) }}</time>
       </div>
+      <p v-if="(props.duplicates ?? 0) > 0" class="quote-dup">
+        同じ stxid のレスが、ほかに {{ props.duplicates }} 件あります。引用は最も古いこのレスを指します。
+      </p>
       <PostBody :text="props.state.post.body" :anchors="false" />
       <div class="quote-actions">
         <button type="button" @click="props.state.kind === 'found' && emit('jump', props.state.post)">このレスへ移動</button>
@@ -88,4 +93,5 @@ const style = computed(() => {
   margin-top: 8px;
 }
 .quote-msg { margin: 0; color: var(--muted); }
+.quote-dup { margin: 0 0 4px; color: var(--muted); font-size: 0.85em; }
 </style>
