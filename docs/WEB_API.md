@@ -366,7 +366,7 @@ API はこのサイトの UI のバックエンドなので、**プロトコル�
 |---|---|
 | `name` | 15文字以下かつ 48バイト以下。改行を含まない |
 | `bio` | 制御文字（改行以外）を含まない。長さの上限は未決（11章） |
-| `icon` | **絵文字1個**。`emoji_checker.is_single_emoji()` で検査する（標準ライブラリのみ） |
+| `icon` | **絵文字1個**（UTS #51 の絵文字シーケンス1つ。国旗・キーキャップ・地域の旗・肌の色・ZWJ でつないだものを含む）で、**UTF-8 で64バイト以下**。`emoji_checker.is_single_emoji()` で検査する（標準ライブラリのみ）。絵文字本体は `Extended_Pictographic` の近似（範囲表）で判定するので、UI の判定とまれにずれることがあり、最終判断はサーバー。判定の例は `testdata/emoji_cases.json`（UI のテストと共有） |
 | `url1` / `url2` | **URL 形式のみ**。`http://` または `https://` で始まり、ホスト部があり、ユーザー情報（`https://good@evil` の形）を含まず、空白・制御文字と記号 `"` `<` `>` `'` `\` およびバッククォートを含まない。UI でも同じ検査をする |
 
 ---
@@ -750,6 +750,11 @@ class PendingResponse(BaseModel):
 - `webapi_core.py`：`ThreadCreateStatusCache`（DB に無かった結果を5秒、最大1,024件）。`get_thread_create_status()` は `cache` 引数を受け、ノードへの問い合わせを `_query_thread_create_status()` に分けた。
 - `webapi.py`：`create_app()` でキャッシュを1つ作り、`GET /tx/{txid}/thread` に渡す。
 - 2.7 の流量制限の対象に `/tx/{txid}/thread` を加えた（FABLE_REPORT_PERI の P-1）。
+
+### 9.12 icon の検査の明文化（2026-12-16 追加）
+
+- 5.3 の `icon` に、1個に含める範囲と64バイトの上限を書いた（実装は変えていない）。
+- 判定の例を `testdata/emoji_cases.json` にまとめ、`tests/test_emoji_checker.py` と `webui/tests/validate.test.ts` の両方で読むようにした（FABLE_REPORT_PERI の P-4）。
 
 ---
 

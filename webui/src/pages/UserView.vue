@@ -167,7 +167,11 @@ onBeforeUnmount(() => clearTimeout(copiedTimer));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.profile-icon { font-size: 1.6em; }
+/* 絵文字1個の枠。文法上は1個でも複数に見える icon（ZWJ で任意に繋いだ列など）は、はみ出しを切り捨てる */
+.profile-icon {
+  display: inline-block; max-width: 1.5em; overflow: hidden; white-space: nowrap;
+  vertical-align: middle; font-size: 1.6em; line-height: 1.2;
+}
 .profile-addr {
   display: flex;
   flex-wrap: wrap;

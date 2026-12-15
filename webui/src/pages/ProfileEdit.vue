@@ -165,7 +165,11 @@ h1 { font-size: 1.3em; }
 .counter.over { color: var(--error); font-weight: 700; }
 .icon-row { display: flex; align-items: center; gap: 8px; }
 .icon-input { width: 6em; }
-.icon-preview { font-size: 1.6em; }
+/* 表示（UserView の .profile-icon）と同じ枠で見せ、書き込む前に崩れ方が分かるようにする */
+.icon-preview {
+  display: inline-block; max-width: 1.5em; overflow: hidden; white-space: nowrap;
+  vertical-align: middle; font-size: 1.6em; line-height: 1.2;
+}
 .palette { display: flex; flex-wrap: wrap; gap: 4px; }
 .palette button { font-size: 1.2em; padding: 2px 6px; }
 .url-label { font-weight: normal; color: var(--muted); }
