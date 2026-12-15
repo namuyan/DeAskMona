@@ -173,7 +173,7 @@ DB が空でも、ノードに接続できなくても **200** を返す（同�
 | `synced` | それ以外 |
 
 - 許容幅を1ブロックにするのは、新しいブロックの直後は indexer が数秒遅れるのが普通のため。
-- ハッシュは indexer の末尾の高さで比べる（その高さがノードの末尾でなければ `getblockhash` を1回呼ぶ）。
+- ハッシュは indexer の末尾の高さで比べる。ノード側のハッシュは、裏のスレッドが先に引いておいたもの（ノードの末尾から confirmations ＋ 許容幅のブロック分。下記）を使い、リクエストのたびには RPC を呼ばない。indexer の末尾がその範囲より古ければ `syncing`。
 - indexer の末尾がノードの監視結果より高い（監視は3秒ごとなので、その間に indexer が次のブロックを処理した）ときは、ノードの末尾の高さで比べる。DB にもその高さのブロックがあるので、同じチェーンかを確かめられる（許容幅の1ブロックまで）。
 - ノードの値は**裏のスレッドが定期的に確かめ**（`NodeStatus`、**3秒**ごとに `getblockchaininfo` を1回）、`/info` と TX組み立ては最後の結果を読むだけで RPC を待たない。ノードが重い・接続できないときも `/info` は遅くならない。
   - `getblockhash` は末尾のハッシュが変わったときだけ、末尾から confirmations + 1 ブロック手前までを引き直す（indexer の末尾のハッシュと比べるため）。
@@ -399,7 +399,10 @@ API はこのサイトの UI のバックエンドなので、**プロトコル�
 
 ## 7. モデル定義（Pydantic）
 
-実装（`webapi_core.py`）が正。以下は形の概要（入力の検証用の型や説明文は省略）。
+実装（`webapi_core.py`、パスの引数は `webapi.py`）が正。厳密なスキーマは、起動した API の `/docs`（OpenAPI）で確かめる。以下は形の概要（説明文は省略）。
+
+- 入力の16進（txid・stxid）は大文字も受け付けて小文字にそろえる（`Hex32In`・`StxidIn`）。出力は小文字だけ（`Hex32`・`Stxid`）。
+- パスの引数：`thread_id` は 0〜2^32−1、`stxid` は16進8桁、`txid` は16進64桁（どれも大文字も可）。
 
 ```python
 from typing import Annotated, Literal, Optional
@@ -409,9 +412,12 @@ Wat = Annotated[int, Field(ge=0)]
 Pos = Annotated[int, Field(ge=0)]
 WatIn = Annotated[int, Field(ge=0, le=10_512_000_000_000_000)]   # 入力の金額（発行上限まで）
 PosIn = Annotated[int, Field(ge=0, le=2**63 - 1)]                # 入力の pos（クエリ引数）
-Hex32 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]   # txid, blockhash
-Stxid = Annotated[str, Field(pattern=r"^[0-9a-f]{8}$")]
-AddressStr = Annotated[str, AfterValidator(validate_address)]  # Address.from_string で検証
+ThreadId = Annotated[int, Field(ge=0, le=0xFFFFFFFF)]          # 入力の thread_id
+Hex32 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]   # txid, blockhash（出力）
+Stxid = Annotated[str, Field(pattern=r"^[0-9a-f]{8}$")]    # 出力
+Hex32In = Annotated[str, Field(pattern=r"^[0-9a-fA-F]{64}$"), AfterValidator(str.lower)]   # 入力
+StxidIn = Annotated[str, Field(pattern=r"^[0-9a-fA-F]{8}$"), AfterValidator(str.lower)]    # 入力
+P2pkhAddressIn = Annotated[str, AfterValidator(validate_p2pkh_address)]   # 入力。P2PKH だけ
 
 
 class AuthorInfo(BaseModel):
@@ -541,31 +547,32 @@ class TipsResponse(BaseModel):
 
 
 # ---- POST /tx/build/* ----
+# 入力のモデルは、未定義のフィールドを 422 にする（model_config = ConfigDict(extra="forbid")）
 class Utxo(BaseModel):
-    txid: Hex32
-    vout: int = Field(ge=0)
+    txid: Hex32In
+    vout: int = Field(ge=0, le=0xFFFFFFFF)
     value: WatIn            # 申告。使うものは gettxout で確かめる（5.1）
 
 class BuildRequest(BaseModel):
-    address: AddressStr     # 投稿者＝お釣り先。P2PKH のみ
-    utxos: list[Utxo] = Field(min_length=1, max_length=50)  # 候補。選択はサーバー
+    address: P2pkhAddressIn # 投稿者＝お釣り先。P2PKH のみ（それ以外とネットワーク違いは 422）
+    utxos: list[Utxo] = Field(min_length=1, max_length=50)  # 候補。選択はサーバー。同じ UTXO の重複は 422
 
 class ThreadCreateRequest(BuildRequest):
     title: str
     description: str
 
 class ThreadMetaRequest(BuildRequest):
-    thread_id: int
+    thread_id: ThreadId
     meta: dict[str, str] = Field(min_length=1)       # 空文字は削除
 
 class ThreadPostRequest(BuildRequest):
-    thread_id: int
+    thread_id: ThreadId
     body: str
 
 class ThreadTippingRequest(BuildRequest):
-    thread_id: int
-    target_stxid: Stxid
-    target_txid: Hex32      # 利用者が選んだレスの txid（同じ stxid の別のレスと取り違えないため）
+    thread_id: ThreadId
+    target_stxid: StxidIn
+    target_txid: Hex32In     # 利用者が選んだレスの txid（同じ stxid の別のレスと取り違えないため）
     amount: WatIn           # dust 以上
 
 class ProfileMetaRequest(BuildRequest):
@@ -585,7 +592,7 @@ class BuildResponse(BaseModel):
 
 # ---- POST /tx/broadcast ----
 class BroadcastRequest(BaseModel):
-    signed_tx: str = Field(pattern=r"^(?:[0-9a-f]{2})+$")
+    signed_tx: str = Field(pattern=r"^(?:[0-9a-fA-F]{2})+$", max_length=20_000)   # 10,000 バイトまで
 
 class BroadcastResponse(BaseModel):
     txid: Hex32
@@ -766,6 +773,12 @@ class PendingResponse(BaseModel):
 
 - `get_thread_create_status()`：`unknown` は `getrawtransaction` のエラーコードが -5 のときだけにし、ほかの RPC エラーは 503 にした。proto_ver が違うものは 404 にした。`block_full` の判定の範囲を 4.8 に書いた（FABLE_REPORT_PERI の P-5）。
 
+### 9.15 文書の食い違いの修正（2026-12-16 追加）
+
+- 4.1：ノードのハッシュはリクエストのたびに引かず、裏のスレッドが先に引いたものを使う、と直した。
+- 第7章：入力の型（`Hex32In`・`StxidIn`・`ThreadId`・`P2pkhAddressIn`）、`signed_tx` の大文字と長さの上限、パスの引数の範囲を実装に合わせ、厳密なスキーマは `/docs`（OpenAPI）で確かめると書いた。
+- 第11章：`bio` の上限の目安を、THREAD_POST の 340 バイトから PROFILE_META の 361 バイトに直した（FABLE_REPORT_PERI の P-10）。
+
 ---
 
 ## 10. 将来の拡張
@@ -783,7 +796,7 @@ class PendingResponse(BaseModel):
 
 ## 11. 未決事項
 
-- `bio` の長さの上限（合計 340 バイトの範囲内で、例：200文字）。
+- `bio` の長さの上限（例：200文字）。プロトコル上は、PROFILE_META のエントリ全体（key-value blob）で 361 バイト（body_size の上限 362 − compress_ver 1）まで。他の key と同じ Tx で変更すると、その分だけ短くなる。
 - `limit` の上限値（threads・tips の 100 は仮）。
 - 確定データへの `Cache-Control` / `ETag` の付与（`/pending` を付ける場合は `rev` を使う）。
 - `url1` / `url2` の検査の細部（長さの上限など）。
