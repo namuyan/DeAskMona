@@ -1,6 +1,6 @@
 # WebAPI 仕様（v1 ドラフト）
 
-更新日：2026-11-12
+更新日：2026-12-16
 
 分散型Askmona（DeAskMona） の WebAPI の仕様。実装は `webapi.py`（FastAPI のルーティング）と `webapi_core.py`（FastAPI に依存しない中身）。プロトコルは `REFERENCE.md`、DB は `database.py` を参照する。
 
@@ -97,7 +97,8 @@ API を公開し、どこに置いた UI からでも（利用者が選んだ AP
 - 値は起動時に検査し、誤りがあれば起動しない（`webapi.parse_cors_origins`）。
   - オリジンは `scheme://host[:port]`。scheme とホストは小文字に、既定のポート（`:443`・`:80`）は省いてそろえる（ブラウザが送る `Origin` ヘッダーと同じ形）。
   - パス・末尾の `/`・クエリ・ユーザー情報を含むもの、`http` / `https` 以外、ASCII 以外（国際化ドメインは `xn--` の形で書く）、`*` と他のオリジンの混在は誤り。
-- 悪用の対策は CORS ではない。CORS はブラウザが守る仕組みで、curl やスクリプトからの呼び出しは止められない。負荷や悪用への対策は、リバースプロキシの流量制限（特に `/tx/build/*` と `/tx/broadcast`）で行う。
+- 悪用の対策は CORS ではない。CORS はブラウザが守る仕組みで、curl やスクリプトからの呼び出しは止められない。負荷や悪用への対策は、リバースプロキシの流量制限で行う。特に、リクエストごとにノードの RPC を呼ぶ `/tx/build/*`（入力ごとに `gettxout`）、`/tx/broadcast`、`/tx/{txid}/thread`（`getrawtransaction`・`getblockheader`）を対象にする。
+  - RPC は1本のロックで順に処理する（`jsonrpc.py`）。これらを連打されると裏のノード監視の RPC が後ろに並び、60秒届かないと `sync` が `unknown` になって、全員の TX組み立てが 503 になる（4.1）。
 - [要確認] 公開された UI から、利用者の手元の API（`http://127.0.0.1:8000` など）を呼ぶ場合は、Chrome のローカルネットワークへのアクセス制限（旧 Private Network Access）に当たる可能性がある。この使い方を想定するときに調べる。
 
 ---
@@ -253,6 +254,7 @@ DB が空でも、ノードに接続できなくても **200** を返す（同�
 | `unknown` | ノードにその Tx が無い（mempool から消えた、まだ届いていないなど） | `null` / `null` |
 
 - ノードに `getrawtransaction`（verbose）と `getblockheader` を問い合わせる。同期の状態は問わない。ノードに接続できなければ 503。
+- DB にスレッドがあれば、ノードには問い合わせない（`created` はすぐ返る）。DB に無かった結果（`pending`・`unknown`・`invalid`・`block_full` と 404）は、同じ txid について **5秒** 覚えて、その間はノードに問い合わせない（最大1,024件、古いものから捨てる）。503 は覚えない。同じ txid の連打への対策で、別々の txid の連打は流量制限で防ぐ（2.7）。
 - その Tx がこの掲示板（magic）の THREAD_CREATE でなければ 404。
 - WebUI は、送った THREAD_CREATE を記録しておき、新しいブロックのたびにこれを呼んで、`created` ならスレッドへの案内、`block_full` なら「同じブロックで先に作成されたスレッドが上限（64件）に達したため、無効になりました」を表示する。
 
@@ -740,6 +742,14 @@ class PendingResponse(BaseModel):
 
 - 手数料率の上げ下げを、一律の ±10% から、使用量に応じた階段にした（REFERENCE.md 1.1）。X ＝ 200,000、Y ＝ 100,000（`up_vbytes`・`down_vbytes` の値が変わった）。
 - API の形は変えていない。`next_fee_by_kb` と `/feerates` の予想は、階段で求めた値になる（毎エポック 4X を超えると ×4 なので、1日で大きく上がりうる。`next_fee_fixed` が `true` の間に組み立てれば、高い方の値が使われる）。
+
+---
+
+### 9.11 スレッド作成の結果のキャッシュ（2026-12-16 追加）
+
+- `webapi_core.py`：`ThreadCreateStatusCache`（DB に無かった結果を5秒、最大1,024件）。`get_thread_create_status()` は `cache` 引数を受け、ノードへの問い合わせを `_query_thread_create_status()` に分けた。
+- `webapi.py`：`create_app()` でキャッシュを1つ作り、`GET /tx/{txid}/thread` に渡す。
+- 2.7 の流量制限の対象に `/tx/{txid}/thread` を加えた（FABLE_REPORT_PERI の P-1）。
 
 ---
 

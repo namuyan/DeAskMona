@@ -148,6 +148,7 @@ def create_app(db_path: Union[str, Path], config: core.ApiConfig,
     node_status = node if node is not None else core.NodeStatus(
         rpc, depth=config.confirmations + core.SYNC_TOLERANCE)
     pending_status = pending if pending is not None else core.PendingStatus(rpc, config.magic)
+    create_status_cache = core.ThreadCreateStatusCache()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -259,7 +260,7 @@ def create_app(db_path: Union[str, Path], config: core.ApiConfig,
 
     @app.get(f"{API}/tx/{{txid}}/thread", response_model=core.ThreadCreateStatus)
     def thread_create_status(db: Db, txid: TxidPath) -> core.ThreadCreateStatus:
-        return core.get_thread_create_status(db, config, txid.lower(), rpc)
+        return core.get_thread_create_status(db, config, txid.lower(), rpc, create_status_cache)
 
     # ---- 送信（同期の状態は問わない） ----
 
