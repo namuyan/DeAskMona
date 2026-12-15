@@ -1,3 +1,5 @@
+import re
+
 from lib import calc_compact_size
 from dataclasses import dataclass
 from typing import SupportsIndex, Union
@@ -17,7 +19,8 @@ def txout_serialized_size(script_len: int) -> int:
 
 
 def opreturn_script_size(data_len: int) -> int:
-    assert 0 <= data_len <= OPRETURN_MAX, 'OP_RETURN_MAX must be between 0 and OPRETURN_MAX'
+    if not 1 <= data_len <= OPRETURN_MAX:
+        raise ValueError(f"OP_RETURN data length must be 1 to {OPRETURN_MAX} not {data_len}")
     # OP_RETURN + Push opcode + Data
     push_len = 1 if data_len <= DIRECT_PUSH_MAX else 2
     return 1 + push_len + data_len
@@ -29,6 +32,9 @@ def make_opreturn_script(data: bytes) -> bytes:
 
     if n > OPRETURN_MAX:
         raise ValueError("OP_RETURN data exceeds 80 bytes")
+    if n == 0:
+        # 長さ0の push（6A 00）はデータ出力ではない（仕様 2.1）
+        raise ValueError("OP_RETURN data must not be empty")
 
     base.append(0x6a)  # OP_RETURN
     if DIRECT_PUSH_MAX < n:
@@ -121,11 +127,21 @@ def split_output_data(data: bytes, layout: OutputLayout) -> tuple[bytes, list[li
     return opreturn_data, groups
 
 
+_TXID_HEX = re.compile(r"[0-9a-fA-F]{64}")
+
+
 class Txid(bytes):
     """内部バイトオーダーのTXID（32bytes）"""
+
+    def __new__(cls, data: Union[bytes, bytearray, memoryview]) -> "Txid":
+        if len(data) != 32:
+            raise ValueError(f"TXID must be 32 bytes not {len(data)}")
+        return super().__new__(cls, data)
+
     @classmethod
-    def fromhex(cls, s: str):
-        if len(s) != 64:
+    def fromhex(cls, s: str) -> "Txid":
+        """表示順の hex 64桁から作る。bytes.fromhex と違い、空白は受け付けない"""
+        if _TXID_HEX.fullmatch(s) is None:
             raise ValueError("TXID must be 32 bytes hex string")
         return cls(bytes.fromhex(s)[::-1])
 
@@ -146,11 +162,6 @@ class Txid(bytes):
 
     def __repr__(self) -> str:
         return 'TX:'+self.hex()
-
-
-def test_short_id():
-    h = "49fcf731" + "00" * 28
-    assert Txid.fromhex(h).short_hex() == "49fcf731"
 
 
 __all__ = [

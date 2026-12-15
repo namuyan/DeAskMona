@@ -18,7 +18,7 @@ def test_txout_serialized_size(script_len, expected):
 
 # ---- OP_RETURN ---------------------------------------------------------------------
 
-@pytest.mark.parametrize("n", [0, 1, 75, 76, 80])
+@pytest.mark.parametrize("n", [1, 75, 76, 80])
 def test_make_opreturn_script(n):
     data = bytes(range(n))
     s = make_opreturn_script(data)
@@ -35,9 +35,15 @@ def test_make_opreturn_script_too_long():
         make_opreturn_script(bytes(81))
 
 
-def test_opreturn_script_size_out_of_range():
-    with pytest.raises(AssertionError):
-        opreturn_script_size(81)
+def test_make_opreturn_script_empty():
+    with pytest.raises(ValueError):
+        make_opreturn_script(b"")
+
+
+@pytest.mark.parametrize("n", [0, 81, -1])
+def test_opreturn_script_size_out_of_range(n):
+    with pytest.raises(ValueError):
+        opreturn_script_size(n)
 
 
 # ---- マルチシグ -------------------------------------------------------------------------
@@ -168,10 +174,16 @@ def test_txid_repr():
     assert repr(Txid.fromhex(HEX)) == "TX:" + HEX
 
 
-@pytest.mark.parametrize("s", ["00" * 31, "00" * 33, ""])
+@pytest.mark.parametrize("s", ["00" * 31, "00" * 33, "", "00" * 31 + " 0", "zz" * 32, "+0" * 32])
 def test_txid_fromhex_bad_length(s):
     with pytest.raises(ValueError):
         Txid.fromhex(s)
+
+
+@pytest.mark.parametrize("n", [0, 31, 33])
+def test_txid_requires_32_bytes(n):
+    with pytest.raises(ValueError):
+        Txid(bytes(n))
 
 
 def test_txid_is_bytes_and_hashable():
