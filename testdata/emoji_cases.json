@@ -1,0 +1,49 @@
+{
+  "_comment": [
+    "icon（絵文字1個）の判定のテストケース。emoji_checker.py（tests/test_emoji_checker.py）と",
+    "webui/src/lib/emoji.ts（webui/tests/validate.test.ts）の両方がこのファイルを読む。",
+    "不可視の文字が消えないよう、文字列は JSON の \\u エスケープで書く（json.dumps(ensure_ascii=True)）。",
+    "絵文字本体の判定は、サーバーは範囲表の近似、UI は \\p{Extended_Pictographic} なので、",
+    "両者で結果がずれうるもの（範囲表に入っている未割り当ての文字など）はここに入れない。"
+  ],
+  "ok": [
+    {"s": "\ud83d\ude00", "note": "😀"},
+    {"s": "\u2764\ufe0f", "note": "赤いハート（VS16 付き）"},
+    {"s": "\u2764", "note": "赤いハート（VS16 なし）"},
+    {"s": "\ud83d\udc4d\ud83c\udffd", "note": "サムズアップ（肌の色つき）"},
+    {"s": "\ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67", "note": "家族（ZWJ 列）"},
+    {"s": "\ud83c\uddef\ud83c\uddf5", "note": "日本の国旗"},
+    {"s": "1\ufe0f\u20e3", "note": "キーキャップの 1"},
+    {"s": "#\ufe0f\u20e3", "note": "キーキャップの #"},
+    {"s": "\ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc65\udb40\udc6e\udb40\udc67\udb40\udc7f", "note": "イングランドの旗（タグ列）"},
+    {"s": "\ud83c\udff3\ufe0f\u200d\ud83c\udf08", "note": "レインボーフラッグ"},
+    {"s": "\ud83d\udc69\u200d\u2695\ufe0f", "note": "女性の医療従事者"},
+    {"s": "\u2764\ufe0f\u200d\ud83d\udd25", "note": "燃えるハート"},
+    {"s": "\ud83e\uddd1\ud83c\udffd\u200d\ud83e\uddb0", "note": "赤毛の人（肌の色つき）"},
+    {"s": "\u00a9\ufe0f", "note": "コピーライト記号（VS16 付き）"},
+    {"s": "\ud83e\udee0", "note": "溶ける顔"},
+    {"s": "\ud83d\ude00\u200d\ud83d\ude00\u200d\ud83d\ude00\u200d\ud83d\ude00\u200d\ud83d\ude00\u200d\ud83d\ude00\u200d\ud83d\ude00\u200d\ud83d\ude00\u200d\ud83d\ude00", "note": "😀 を ZWJ で9個繋いだもの（60バイト。合字が無く9個並んで見える）"},
+    {"s": "\ud83d\ude00\ud83c\udffd", "note": "😀＋肌の色（肌の色に対応しない絵文字。2個に見える）"},
+    {"s": "\ud83c\udde6\ud83c\udde6", "note": "国旗にならない地域指示文字の組（2文字に見える）"}
+  ],
+  "ng": [
+    {"s": "", "note": "空文字"},
+    {"s": "\u3042", "note": "ひらがな"},
+    {"s": "A", "note": "英字"},
+    {"s": "#", "note": "キーキャップにならない #"},
+    {"s": "7", "note": "キーキャップにならない 7"},
+    {"s": "\ud83d\ude00\ud83d\ude00", "note": "😀😀（2個）"},
+    {"s": "\ud83c\uddef", "note": "地域指示文字1つ"},
+    {"s": "\ud83d\ude00 ", "note": "末尾の空白"},
+    {"s": " \ud83d\ude00", "note": "先頭の空白"},
+    {"s": "\ud83d\ude00a", "note": "絵文字＋英字"},
+    {"s": "\ud83d\ude00\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301\u0301", "note": "結合文字を大量に付けたもの"},
+    {"s": "\ud83d\udc68\u200d", "note": "末尾の ZWJ"},
+    {"s": "\u200d\ud83d\udc68", "note": "先頭の ZWJ"},
+    {"s": "\ud83c\udffd", "note": "肌の色だけ"},
+    {"s": "\ufe0f", "note": "VS16 だけ"},
+    {"s": "\ud83c\uddef\ud83c\uddf5\ud83c\uddfa\ud83c\uddf8", "note": "国旗2つ"},
+    {"s": "\ud83d\udc68\ud83d\udc69", "note": "ZWJ の無い2個"},
+    {"s": "\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68\u200d\ud83d\udc68", "note": "ZWJ 列だが64バイトを超える"}
+  ]
+}

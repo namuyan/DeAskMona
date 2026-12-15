@@ -23,6 +23,7 @@ import sqlite3
 import struct
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Annotated, Callable, Iterable, Literal, Mapping, Optional, Sequence, Union
@@ -1301,21 +1302,87 @@ def build_profile_meta(db: Database, cfg: ApiConfig, req: ProfileMetaRequest, rp
 
 # ---- スレッド作成の結果 -------------------------------------------------------------
 
-def get_thread_create_status(db: Database, cfg: ApiConfig, txid: str, rpc: RpcFunc) -> ThreadCreateStatus:
+THREAD_CREATE_STATUS_TTL = 5.0             # DB に無かった結果を覚えておく秒数
+THREAD_CREATE_STATUS_MAX_ENTRIES = 1024     # 覚えておく件数の上限（古いものから捨てる）
+
+
+class ThreadCreateStatusCache:
+    """GET /tx/{txid}/thread の結果のうち、DB に無かったもの（pending・unknown・invalid・block_full と 404）を
+    数秒だけ覚える。同じ txid の連打で、ノードの RPC（全 RPC が1本のロックで直列）を走らせないため。
+    503（ノードの障害）は覚えない。created は DB を先に見るので、覚えた結果に関係なくすぐ返る"""
+
+    def __init__(self, ttl: float = THREAD_CREATE_STATUS_TTL,
+                 max_entries: int = THREAD_CREATE_STATUS_MAX_ENTRIES,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._ttl = ttl
+        self._max = max_entries
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._items: OrderedDict[str, tuple[float, Union[ThreadCreateStatus, ApiError]]] = OrderedDict()
+
+    def get(self, txid: str) -> Union[ThreadCreateStatus, ApiError, None]:
+        now = self._clock()
+        with self._lock:
+            item = self._items.get(txid)
+            if item is None:
+                return None
+            if now - item[0] > self._ttl:
+                del self._items[txid]
+                return None
+            return item[1]
+
+    def put(self, txid: str, value: Union[ThreadCreateStatus, ApiError]) -> None:
+        now = self._clock()
+        with self._lock:
+            self._items[txid] = (now, value)
+            self._items.move_to_end(txid)
+            while len(self._items) > self._max:
+                self._items.popitem(last=False)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._items)
+
+
+def get_thread_create_status(db: Database, cfg: ApiConfig, txid: str, rpc: RpcFunc,
+                             cache: Optional[ThreadCreateStatusCache] = None) -> ThreadCreateStatus:
     """作成Tx の txid（表示順の hex）から、スレッドになったかを返す。
     1ブロックで有効な THREAD_CREATE は64件まで（仕様 第4章）なので、それを超えた分は無効になる。
-    送ったクライアントは、自分の Tx がどちらになったかをこれで知る"""
+    送ったクライアントは、自分の Tx がどちらになったかをこれで知る。
+    cache を渡すと、DB に無かった結果を数秒覚え、その間は RPC を呼ばない（WEB_API.md 4.8）"""
     row = db.get_thread_by_txid(Txid.fromhex(txid))
     if row is not None:
         return ThreadCreateStatus(txid=txid, status="created", thread_id=row["thread_id"],
                                   height=row["height"])
+    if cache is None:
+        return _query_thread_create_status(db, cfg, txid, rpc)
+    hit = cache.get(txid)
+    if isinstance(hit, ApiError):
+        raise ApiError(hit.status, hit.detail)
+    if hit is not None:
+        return hit
+    try:
+        result = _query_thread_create_status(db, cfg, txid, rpc)
+    except ApiError as e:
+        if e.status == 404:
+            cache.put(txid, ApiError(e.status, e.detail))
+        raise
+    cache.put(txid, result)
+    return result
+
+
+def _query_thread_create_status(db: Database, cfg: ApiConfig, txid: str, rpc: RpcFunc) -> ThreadCreateStatus:
+    """get_thread_create_status の、DB にスレッドが無かったときの処理（ノードに問い合わせる）"""
     try:
         tx = rpc("getrawtransaction", [txid, True])
     except OSError:
         raise ApiError(503, "ノードに接続できません") from None
-    except RuntimeError:
-        # ノードが知らない（mempool から消えた、まだ届いていないなど。txindex=1 なのでチェーン上なら見つかる）
-        return ThreadCreateStatus(txid=txid, status="unknown", thread_id=None, height=None)
+    except RuntimeError as e:
+        if _rpc_code(e) == RPC_INVALID_ADDRESS_OR_KEY:
+            # ノードが知らない（mempool から消えた、まだ届いていないなど。txindex=1 なのでチェーン上なら見つかる）
+            return ThreadCreateStatus(txid=txid, status="unknown", thread_id=None, height=None)
+        # 起動直後（warmup）など、一時的なエラー。unknown にすると UI が「消えた」と案内してしまう
+        raise ApiError(503, f"Tx を確かめられません: {_rpc_message(e)}") from None
     except _RPC_ERRORS as e:
         raise ApiError(503, f"Tx を確かめられません: {e}") from None
     if not isinstance(tx, dict) or not isinstance(tx.get("hex"), str):
@@ -1326,7 +1393,9 @@ def get_thread_create_status(db: Database, cfg: ApiConfig, txid: str, rpc: RpcFu
         # witness を含む Tx（サイトで組み立てたものではない）
         raise ApiError(404, "この掲示板のスレッド作成の Tx ではありません") from None
     stream = read_data_stream([bytes(sc) for sc, _ in outputs], cfg.magic)
-    if stream is None or stream[0].message_type != MessageType.THREAD_CREATE:
+    if (stream is None or stream[0].message_type != MessageType.THREAD_CREATE
+            or stream[0].proto_ver != PROTO_VER):
+        # proto_ver が違うものも、この indexer はスレッドにしない（broadcast の検査・indexer と同じ）
         raise ApiError(404, "この掲示板のスレッド作成の Tx ではありません")
     blockhash = tx.get("blockhash")
     if not isinstance(blockhash, str):
@@ -1351,6 +1420,19 @@ def get_thread_create_status(db: Database, cfg: ApiConfig, txid: str, rpc: RpcFu
 
 
 # ---- broadcast -----------------------------------------------------------------
+
+RPC_INVALID_ADDRESS_OR_KEY = -5     # getrawtransaction：その Tx が無い
+
+
+def _rpc_code(e: RuntimeError) -> Optional[int]:
+    """jsonrpc.rpc が投げる RuntimeError（RPC の error オブジェクト）のエラーコード。形が違えば None"""
+    arg = e.args[0] if e.args else None
+    if isinstance(arg, dict):
+        code = arg.get("code")
+        if isinstance(code, int) and not isinstance(code, bool):
+            return code
+    return None
+
 
 def _rpc_message(e: RuntimeError) -> str:
     arg = e.args[0] if e.args else e
@@ -1453,7 +1535,8 @@ __all__ = [
     'AuthorInfo', 'NodeInfo', 'FeeInfo', 'FeeEpoch', 'FeeRatesResponse', 'InfoResponse', 'fee_info',
     'list_fee_rates', 'build_fee_by_kb', 'check_fee_rate', 'ThreadSummary', 'ThreadsResponse', 'ThreadDetail',
     'Post', 'PostsResponse', 'PostResponse', 'UserResponse', 'TipHistoryItem', 'TipsResponse',
-    'ThreadCreateState', 'ThreadCreateStatus', 'get_thread_create_status', 'postable_height',
+    'ThreadCreateState', 'ThreadCreateStatus', 'ThreadCreateStatusCache', 'get_thread_create_status',
+    'postable_height',
     'Utxo', 'BuildRequest', 'ThreadCreateRequest', 'ThreadMetaRequest', 'ThreadPostRequest',
     'ThreadTippingRequest', 'ProfileMetaRequest', 'BuildResponse',
     'BroadcastRequest', 'BroadcastResponse',

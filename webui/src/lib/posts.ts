@@ -24,6 +24,17 @@ export function oldestByStxid(posts: readonly Post[], stxid: string): Post | und
   return best;
 }
 
+/**
+ * 読み込み済みの範囲で、stxid が同じ別のポスト（pos が違うもの）の件数。
+ * 引用は最古のレスに解決される（REFERENCE.md 9章）ので、1以上なら、引用した人が意図したレスとは
+ * 違うかもしれない（stxid を先回りされた場合など。REFERENCE.md 13章5）
+ */
+export function otherPostsWithStxid(posts: readonly Post[], stxid: string, pos: number): number {
+  let n = 0;
+  for (const p of posts) if (p.stxid === stxid && p.pos !== pos) n++;
+  return n;
+}
+
 /** stxid ごとの最古のポストの pos。要素の id（s-<stxid>）は、この pos のポストにだけ付ける */
 export function anchorOwners(posts: readonly Post[]): Map<string, number> {
   const out = new Map<string, number>();

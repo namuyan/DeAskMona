@@ -1,6 +1,6 @@
 # WebAPI 仕様（v1 ドラフト）
 
-更新日：2026-11-12
+更新日：2026-12-16
 
 分散型Askmona（DeAskMona） の WebAPI の仕様。実装は `webapi.py`（FastAPI のルーティング）と `webapi_core.py`（FastAPI に依存しない中身）。プロトコルは `REFERENCE.md`、DB は `database.py` を参照する。
 
@@ -97,7 +97,8 @@ API を公開し、どこに置いた UI からでも（利用者が選んだ AP
 - 値は起動時に検査し、誤りがあれば起動しない（`webapi.parse_cors_origins`）。
   - オリジンは `scheme://host[:port]`。scheme とホストは小文字に、既定のポート（`:443`・`:80`）は省いてそろえる（ブラウザが送る `Origin` ヘッダーと同じ形）。
   - パス・末尾の `/`・クエリ・ユーザー情報を含むもの、`http` / `https` 以外、ASCII 以外（国際化ドメインは `xn--` の形で書く）、`*` と他のオリジンの混在は誤り。
-- 悪用の対策は CORS ではない。CORS はブラウザが守る仕組みで、curl やスクリプトからの呼び出しは止められない。負荷や悪用への対策は、リバースプロキシの流量制限（特に `/tx/build/*` と `/tx/broadcast`）で行う。
+- 悪用の対策は CORS ではない。CORS はブラウザが守る仕組みで、curl やスクリプトからの呼び出しは止められない。負荷や悪用への対策は、リバースプロキシの流量制限で行う。特に、リクエストごとにノードの RPC を呼ぶ `/tx/build/*`（入力ごとに `gettxout`）、`/tx/broadcast`、`/tx/{txid}/thread`（`getrawtransaction`・`getblockheader`）を対象にする。
+  - RPC は1本のロックで順に処理する（`jsonrpc.py`）。これらを連打されると裏のノード監視の RPC が後ろに並び、60秒届かないと `sync` が `unknown` になって、全員の TX組み立てが 503 になる（4.1）。
 - [要確認] 公開された UI から、利用者の手元の API（`http://127.0.0.1:8000` など）を呼ぶ場合は、Chrome のローカルネットワークへのアクセス制限（旧 Private Network Access）に当たる可能性がある。この使い方を想定するときに調べる。
 
 ---
@@ -172,7 +173,7 @@ DB が空でも、ノードに接続できなくても **200** を返す（同�
 | `synced` | それ以外 |
 
 - 許容幅を1ブロックにするのは、新しいブロックの直後は indexer が数秒遅れるのが普通のため。
-- ハッシュは indexer の末尾の高さで比べる（その高さがノードの末尾でなければ `getblockhash` を1回呼ぶ）。
+- ハッシュは indexer の末尾の高さで比べる。ノード側のハッシュは、裏のスレッドが先に引いておいたもの（ノードの末尾から confirmations ＋ 許容幅のブロック分。下記）を使い、リクエストのたびには RPC を呼ばない。indexer の末尾がその範囲より古ければ `syncing`。
 - indexer の末尾がノードの監視結果より高い（監視は3秒ごとなので、その間に indexer が次のブロックを処理した）ときは、ノードの末尾の高さで比べる。DB にもその高さのブロックがあるので、同じチェーンかを確かめられる（許容幅の1ブロックまで）。
 - ノードの値は**裏のスレッドが定期的に確かめ**（`NodeStatus`、**3秒**ごとに `getblockchaininfo` を1回）、`/info` と TX組み立ては最後の結果を読むだけで RPC を待たない。ノードが重い・接続できないときも `/info` は遅くならない。
   - `getblockhash` は末尾のハッシュが変わったときだけ、末尾から confirmations + 1 ブロック手前までを引き直す（indexer の末尾のハッシュと比べるため）。
@@ -250,10 +251,13 @@ DB が空でも、ノードに接続できなくても **200** を返す（同�
 | `pending` | mempool にある、またはブロックに入ったが indexer がまだそのブロックを処理していない（reorg の処理待ちを含む） | `null` / 入っていればその高さ |
 | `block_full` | indexer が処理したブロックに入ったがスレッドになっておらず、そのブロックのスレッドが64件ある（先に作成されたスレッドで上限に達していた） | `null` / その高さ |
 | `invalid` | indexer が処理したブロックに入ったが、それ以外の理由で無効 | `null` / その高さ |
-| `unknown` | ノードにその Tx が無い（mempool から消えた、まだ届いていないなど） | `null` / `null` |
+| `unknown` | ノードにその Tx が無い（`getrawtransaction` がエラーコード -5 を返した。mempool から消えた、まだ届いていないなど） | `null` / `null` |
 
 - ノードに `getrawtransaction`（verbose）と `getblockheader` を問い合わせる。同期の状態は問わない。ノードに接続できなければ 503。
-- その Tx がこの掲示板（magic）の THREAD_CREATE でなければ 404。
+- DB にスレッドがあれば、ノードには問い合わせない（`created` はすぐ返る）。DB に無かった結果（`pending`・`unknown`・`invalid`・`block_full` と 404）は、同じ txid について **5秒** 覚えて、その間はノードに問い合わせない（最大1,024件、古いものから捨てる）。503 は覚えない。同じ txid の連打への対策で、別々の txid の連打は流量制限で防ぐ（2.7）。
+- その Tx がこの掲示板（magic）の THREAD_CREATE でなければ 404。proto_ver が違うもの（この indexer はスレッドにしない）も 404。
+- `getrawtransaction` の -5 以外のエラー（ノードの起動直後の -28 など）は、一時的なものとして 503（`unknown` にすると、UI が「消えた」と案内してしまうため）。
+- `block_full` は「そのブロックのスレッドが64件ある」ことだけで決める。満杯のブロックでは、無効の理由（投稿者の形式など）を区別しない。サイトで組み立てた Tx なら、ほかの理由で無効になることは実質無い。
 - WebUI は、送った THREAD_CREATE を記録しておき、新しいブロックのたびにこれを呼んで、`created` ならスレッドへの案内、`block_full` なら「同じブロックで先に作成されたスレッドが上限（64件）に達したため、無効になりました」を表示する。
 
 ### 4.9 `GET /api/v1/pending`
@@ -322,7 +326,7 @@ mempool にある、この掲示板の**未承認の** THREAD_CREATE と THREAD_
 - 手数料率は、次のブロックで要求される `fee.fee_by_kb`（4.1）。決定済みで適用待ちの値（`next_fee_fixed` が true）の方が高ければ、そちらを使う（組み立ててから取り込まれるまでの間に要求値が上がり、indexer に無効とされるのを防ぐ）。外部から指定はできない。使った値は返り値の `fee_by_kb`。
 - データ長（Header 込み）はプロトコルの上限 **368 バイト以下**。THREAD_POST の本文はさらに UI の制限で **340 バイト以下**（`REFERENCE.md` 11章）。
 - リクエストに未定義のフィールド（投げ銭の `comment` など）があれば 422。同じ UTXO の重複も 422。16進（txid・stxid）は大文字も受け付けて小文字にそろえる。
-- UTXO は金額の大きい順に、足りるまで1つずつ増やして使う。お釣りが dust（78,000 wat）以上になる組み合わせが無ければ、**お釣りの出力を作らず端数を手数料にする**組み合わせを同じ順で探す（入力を1つ足せばお釣りを作れるなら、そちらを優先する）。それでも手数料に届かなければ 400（残高不足）。端数の上乗せは最大でも約 0.0011 MONA（dust ＋ お釣りの出力1つ分の手数料）。お釣りが無いと、出力がデータ出力（と投げ銭先）だけの Tx になる。
+- UTXO は金額の大きい順に、足りるまで1つずつ増やして使う。お釣りが dust（78,000 wat）以上になる組み合わせが無ければ、**お釣りの出力を作らず端数を手数料にする**組み合わせを同じ順で探す（入力を1つ足せばお釣りを作れるなら、そちらを優先する）。それでも手数料に届かなければ 400（残高不足）。端数の上乗せは最大でも dust ＋ お釣りの出力1つ分（34バイト）の手数料。手数料率が MIN なら約 0.0011 MONA（112,000 wat）、MAX なら約 0.035 MONA（3,478,000 wat）（`REFERENCE.md` 1.1）。お釣りが無いと、出力がデータ出力（と投げ銭先）だけの Tx になる。
 - **使う UTXO はノードで確かめる。** 組み立てに使う入力だけ `gettxout`（mempool を含む）で照会し、金額と scriptPubKey（＝ `address`）がクライアントの申告と一致することを確かめる。
   - 理由：レガシーの P2PKH の署名は入力の金額を含まないので、申告が実際より小さいと、差額がすべて手数料になっても署名もノードも気づかない（WebUI の単位換算や Mpurse の応答の扱いに誤りがあれば起きる）。
   - 一致しなければ 409（「金額がノードと一致しません」「〜のものではありません」）。使用済み・ノードに無ければ 409（「使用済みか、ノードにありません」。送信の前に分かる）。ノードに接続できない・応答の形が違えば 503。
@@ -364,7 +368,7 @@ API はこのサイトの UI のバックエンドなので、**プロトコル�
 |---|---|
 | `name` | 15文字以下かつ 48バイト以下。改行を含まない |
 | `bio` | 制御文字（改行以外）を含まない。長さの上限は未決（11章） |
-| `icon` | **絵文字1個**。`emoji_checker.is_single_emoji()` で検査する（標準ライブラリのみ） |
+| `icon` | **絵文字1個**（UTS #51 の絵文字シーケンス1つ。国旗・キーキャップ・地域の旗・肌の色・ZWJ でつないだものを含む）で、**UTF-8 で64バイト以下**。`emoji_checker.is_single_emoji()` で検査する（標準ライブラリのみ）。絵文字本体は `Extended_Pictographic` の近似（範囲表）で判定するので、UI の判定とまれにずれることがあり、最終判断はサーバー。判定の例は `testdata/emoji_cases.json`（UI のテストと共有） |
 | `url1` / `url2` | **URL 形式のみ**。`http://` または `https://` で始まり、ホスト部があり、ユーザー情報（`https://good@evil` の形）を含まず、空白・制御文字と記号 `"` `<` `>` `'` `\` およびバッククォートを含まない。UI でも同じ検査をする |
 
 ---
@@ -395,7 +399,10 @@ API はこのサイトの UI のバックエンドなので、**プロトコル�
 
 ## 7. モデル定義（Pydantic）
 
-実装（`webapi_core.py`）が正。以下は形の概要（入力の検証用の型や説明文は省略）。
+実装（`webapi_core.py`、パスの引数は `webapi.py`）が正。厳密なスキーマは、起動した API の `/docs`（OpenAPI）で確かめる。以下は形の概要（説明文は省略）。
+
+- 入力の16進（txid・stxid）は大文字も受け付けて小文字にそろえる（`Hex32In`・`StxidIn`）。出力は小文字だけ（`Hex32`・`Stxid`）。
+- パスの引数：`thread_id` は 0〜2^32−1、`stxid` は16進8桁、`txid` は16進64桁（どれも大文字も可）。
 
 ```python
 from typing import Annotated, Literal, Optional
@@ -405,9 +412,12 @@ Wat = Annotated[int, Field(ge=0)]
 Pos = Annotated[int, Field(ge=0)]
 WatIn = Annotated[int, Field(ge=0, le=10_512_000_000_000_000)]   # 入力の金額（発行上限まで）
 PosIn = Annotated[int, Field(ge=0, le=2**63 - 1)]                # 入力の pos（クエリ引数）
-Hex32 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]   # txid, blockhash
-Stxid = Annotated[str, Field(pattern=r"^[0-9a-f]{8}$")]
-AddressStr = Annotated[str, AfterValidator(validate_address)]  # Address.from_string で検証
+ThreadId = Annotated[int, Field(ge=0, le=0xFFFFFFFF)]          # 入力の thread_id
+Hex32 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]   # txid, blockhash（出力）
+Stxid = Annotated[str, Field(pattern=r"^[0-9a-f]{8}$")]    # 出力
+Hex32In = Annotated[str, Field(pattern=r"^[0-9a-fA-F]{64}$"), AfterValidator(str.lower)]   # 入力
+StxidIn = Annotated[str, Field(pattern=r"^[0-9a-fA-F]{8}$"), AfterValidator(str.lower)]    # 入力
+P2pkhAddressIn = Annotated[str, AfterValidator(validate_p2pkh_address)]   # 入力。P2PKH だけ
 
 
 class AuthorInfo(BaseModel):
@@ -537,31 +547,32 @@ class TipsResponse(BaseModel):
 
 
 # ---- POST /tx/build/* ----
+# 入力のモデルは、未定義のフィールドを 422 にする（model_config = ConfigDict(extra="forbid")）
 class Utxo(BaseModel):
-    txid: Hex32
-    vout: int = Field(ge=0)
+    txid: Hex32In
+    vout: int = Field(ge=0, le=0xFFFFFFFF)
     value: WatIn            # 申告。使うものは gettxout で確かめる（5.1）
 
 class BuildRequest(BaseModel):
-    address: AddressStr     # 投稿者＝お釣り先。P2PKH のみ
-    utxos: list[Utxo] = Field(min_length=1, max_length=50)  # 候補。選択はサーバー
+    address: P2pkhAddressIn # 投稿者＝お釣り先。P2PKH のみ（それ以外とネットワーク違いは 422）
+    utxos: list[Utxo] = Field(min_length=1, max_length=50)  # 候補。選択はサーバー。同じ UTXO の重複は 422
 
 class ThreadCreateRequest(BuildRequest):
     title: str
     description: str
 
 class ThreadMetaRequest(BuildRequest):
-    thread_id: int
+    thread_id: ThreadId
     meta: dict[str, str] = Field(min_length=1)       # 空文字は削除
 
 class ThreadPostRequest(BuildRequest):
-    thread_id: int
+    thread_id: ThreadId
     body: str
 
 class ThreadTippingRequest(BuildRequest):
-    thread_id: int
-    target_stxid: Stxid
-    target_txid: Hex32      # 利用者が選んだレスの txid（同じ stxid の別のレスと取り違えないため）
+    thread_id: ThreadId
+    target_stxid: StxidIn
+    target_txid: Hex32In     # 利用者が選んだレスの txid（同じ stxid の別のレスと取り違えないため）
     amount: WatIn           # dust 以上
 
 class ProfileMetaRequest(BuildRequest):
@@ -581,7 +592,7 @@ class BuildResponse(BaseModel):
 
 # ---- POST /tx/broadcast ----
 class BroadcastRequest(BaseModel):
-    signed_tx: str = Field(pattern=r"^(?:[0-9a-f]{2})+$")
+    signed_tx: str = Field(pattern=r"^(?:[0-9a-fA-F]{2})+$", max_length=20_000)   # 10,000 バイトまで
 
 class BroadcastResponse(BaseModel):
     txid: Hex32
@@ -743,6 +754,33 @@ class PendingResponse(BaseModel):
 
 ---
 
+### 9.11 スレッド作成の結果のキャッシュ（2026-12-16 追加）
+
+- `webapi_core.py`：`ThreadCreateStatusCache`（DB に無かった結果を5秒、最大1,024件）。`get_thread_create_status()` は `cache` 引数を受け、ノードへの問い合わせを `_query_thread_create_status()` に分けた。
+- `webapi.py`：`create_app()` でキャッシュを1つ作り、`GET /tx/{txid}/thread` に渡す。
+- 2.7 の流量制限の対象に `/tx/{txid}/thread` を加えた（FABLE_REPORT_PERI の P-1）。
+
+### 9.12 icon の検査の明文化（2026-12-16 追加）
+
+- 5.3 の `icon` に、1個に含める範囲と64バイトの上限を書いた（実装は変えていない）。
+- 判定の例を `testdata/emoji_cases.json` にまとめ、`tests/test_emoji_checker.py` と `webui/tests/validate.test.ts` の両方で読むようにした（FABLE_REPORT_PERI の P-4）。
+
+### 9.13 端数の上乗せの上限（2026-12-16 追加）
+
+- 5.1 の「約 0.0011 MONA」は手数料率が MIN のときの値だったので、MIN と MAX の両方の値を書いた（仕様 v1.2 の手数料率の調整に合わせた。FABLE_REPORT_PERI の P-12）。
+
+### 9.14 スレッド作成の結果の判定（2026-12-16 追加）
+
+- `get_thread_create_status()`：`unknown` は `getrawtransaction` のエラーコードが -5 のときだけにし、ほかの RPC エラーは 503 にした。proto_ver が違うものは 404 にした。`block_full` の判定の範囲を 4.8 に書いた（FABLE_REPORT_PERI の P-5）。
+
+### 9.15 文書の食い違いの修正（2026-12-16 追加）
+
+- 4.1：ノードのハッシュはリクエストのたびに引かず、裏のスレッドが先に引いたものを使う、と直した。
+- 第7章：入力の型（`Hex32In`・`StxidIn`・`ThreadId`・`P2pkhAddressIn`）、`signed_tx` の大文字と長さの上限、パスの引数の範囲を実装に合わせ、厳密なスキーマは `/docs`（OpenAPI）で確かめると書いた。
+- 第11章：`bio` の上限の目安を、THREAD_POST の 340 バイトから PROFILE_META の 361 バイトに直した（FABLE_REPORT_PERI の P-10）。
+
+---
+
 ## 10. 将来の拡張
 
 - **`icon_url`**（プロフィール）：小さな画像の URL。value は `<sha256 hex> <url>` の形で1つにまとめ、URL とハッシュがずれないようにする。ハッシュは登録後の画像の差し替えを防ぐためのもの。画像はチェーンに残らないので、**永続性の対象外**であることを仕様書か UI に明記する。
@@ -758,7 +796,7 @@ class PendingResponse(BaseModel):
 
 ## 11. 未決事項
 
-- `bio` の長さの上限（合計 340 バイトの範囲内で、例：200文字）。
+- `bio` の長さの上限（例：200文字）。プロトコル上は、PROFILE_META のエントリ全体（key-value blob）で 361 バイト（body_size の上限 362 − compress_ver 1）まで。他の key と同じ Tx で変更すると、その分だけ短くなる。
 - `limit` の上限値（threads・tips の 100 は仮）。
 - 確定データへの `Cache-Control` / `ETag` の付与（`/pending` を付ける場合は `rev` を使う）。
 - `url1` / `url2` の検査の細部（長さの上限など）。

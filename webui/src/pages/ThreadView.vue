@@ -27,7 +27,9 @@ import { insertQuote } from "@/lib/forms";
 import { DUST, MAX_POSTS, POST_MAX_BYTES, WARN_POSTS_FROM } from "@/lib/limits";
 import { formatMona } from "@/lib/money";
 import { pendingPostsOf } from "@/lib/pending";
-import { anchorOwners, blocksUntilPostable, hasOlder, mergePosts, olderLimitToReach } from "@/lib/posts";
+import {
+  anchorOwners, blocksUntilPostable, hasOlder, mergePosts, olderLimitToReach, otherPostsWithStxid,
+} from "@/lib/posts";
 import { QuoteResolver, type QuotePopupState } from "@/lib/quote";
 import { draftKeys, postRequest, tipRequest } from "@/lib/sign-request";
 import { byteLength } from "@/lib/text";
@@ -160,6 +162,12 @@ interface Popup {
 }
 const popup = shallowRef<Popup | null>(null);
 let hideTimer: ReturnType<typeof setTimeout> | undefined;
+// 引用先と stxid が同じ別のレスの件数（stxid の先回りで、引用が意図と違うレスを指していることがある）
+const popupDuplicates = computed(() => {
+  const p = popup.value;
+  if (p === null || p.state.kind !== "found") return 0;
+  return otherPostsWithStxid(posts.value, p.stxid, p.state.post.pos);
+});
 
 async function showPopup(stxid: string, el: HTMLElement): Promise<void> {
   clearTimeout(hideTimer);
@@ -457,6 +465,7 @@ onBeforeUnmount(() => {
   <QuotePopup
     v-if="popup !== null"
     :state="popup.state"
+    :duplicates="popupDuplicates"
     :rect="popup.rect"
     @enter="cancelHide"
     @leave="scheduleHide"

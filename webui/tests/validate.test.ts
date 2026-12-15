@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { anchorsIn, parseBody, trimUrlTail } from "@/lib/body";
 import { isSingleEmoji } from "@/lib/emoji";
 import { isValidUrl } from "@/lib/url";
+import emojiCases from "../../testdata/emoji_cases.json";
 import {
   checkBio, checkDescription, checkIcon, checkKvSize, checkName, checkPostBody, checkTags, checkTipAmount,
   checkTitle, checkUrl, descriptionMaxBytes, kvDataSize, splitTags,
@@ -101,13 +102,16 @@ describe("url", () => {
 });
 
 describe("emoji", () => {
-  it("emoji_checker.py と同じ例", () => {
-    const ok = ["😀", "❤️", "❤", "👍🏽", "👨‍👩‍👧", "🇯🇵", "1️⃣", "#️⃣",
-      "🏴\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}", "🏳️‍🌈", "👩‍⚕️", "❤️‍🔥", "🧑🏽‍🦰", "©️", "🫠"];
-    const ng = ["", "あ", "A", "#", "7", "😀😀", "🇯", "😀 ", "😀" + "́".repeat(30),
-      "👨‍", "‍👨", "🏽", "️", "😀a"];
-    for (const s of ok) expect(isSingleEmoji(s)).toBe(true);
-    for (const s of ng) expect(isSingleEmoji(s)).toBe(false);
+  // testdata/emoji_cases.json は emoji_checker.py のテストと共有する（FABLE_REPORT_PERI の P-4）
+  for (const c of emojiCases.ok) {
+    it(`通る：${c.note}`, () => expect(isSingleEmoji(c.s)).toBe(true));
+  }
+  for (const c of emojiCases.ng) {
+    it(`通らない：${c.note}`, () => expect(isSingleEmoji(c.s)).toBe(false));
+  }
+  it("ケースが読めている", () => {
+    expect(emojiCases.ok.length).toBeGreaterThanOrEqual(10);
+    expect(emojiCases.ng.length).toBeGreaterThanOrEqual(10);
   });
 });
 

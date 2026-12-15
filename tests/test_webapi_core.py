@@ -1269,10 +1269,98 @@ def test_status_not_a_thread_create(db, tx_hex):
     assert err(core.get_thread_create_status, db, CFG, "cd" * 32, StatusNode(tx_hex)) == 404
 
 
+def test_status_other_proto_ver(db):
+    body = b"\x00t\n"
+    data = struct.pack(">HBBH", MAGIC, int(MessageType.THREAD_CREATE), core.PROTO_VER + 1, len(body)) + body
+    assert err(core.get_thread_create_status, db, CFG, "cd" * 32, StatusNode(signed_tx(data))) == 404
+
+
+def test_status_rpc_error_other_than_not_found(db):
+    """「Tx が無い」（-5）以外の RPC エラー（起動直後の -28 など）は unknown にせず 503"""
+    def warmup(method, params):
+        raise RuntimeError({"code": -28, "message": "Loading block index..."})
+    assert err(core.get_thread_create_status, db, CFG, "cd" * 32, warmup) == 503
+
+    def odd(method, params):
+        raise RuntimeError("no code")
+    assert err(core.get_thread_create_status, db, CFG, "cd" * 32, odd) == 503
+
+
 def test_status_node_unreachable(db):
     def rpc(method, params):
         raise ConnectionError("refused")
     assert err(core.get_thread_create_status, db, CFG, "cd" * 32, rpc) == 503
+
+
+class CountingNode(StatusNode):
+    """StatusNode に、getrawtransaction を呼ばれた回数を数える機能を足したもの"""
+
+    def __init__(self, tx_hex: Optional[str], blockhash: Optional[str] = None, height: int = 0) -> None:
+        super().__init__(tx_hex, blockhash, height)
+        self.calls = 0
+
+    def __call__(self, method: str, params: list[object]) -> object:
+        if method == "getrawtransaction":
+            self.calls += 1
+        return super().__call__(method, params)
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_status_cache_skips_rpc_within_ttl(db):
+    clock = FakeClock()
+    cache = core.ThreadCreateStatusCache(ttl=5.0, clock=clock)
+    node = CountingNode(None)
+    txid = "cd" * 32
+    assert core.get_thread_create_status(db, CFG, txid, node, cache).status == "unknown"
+    assert core.get_thread_create_status(db, CFG, txid, node, cache).status == "unknown"
+    assert node.calls == 1
+    clock.now += 5.1                                    # 期限切れ
+    node.tx_hex = create_tx_hex()                       # その間に mempool に届いた
+    assert core.get_thread_create_status(db, CFG, txid, node, cache).status == "pending"
+    assert node.calls == 2
+
+
+def test_status_cache_does_not_hide_created(db):
+    cache = core.ThreadCreateStatusCache()
+    txid = tx_n(1).hex()
+    cache.put(txid, core.ThreadCreateStatus(txid=txid, status="pending", thread_id=None, height=None))
+    r = core.get_thread_create_status(db, CFG, txid, CountingNode(None), cache)
+    assert (r.status, r.thread_id) == ("created", T)    # DB を先に見る
+
+
+def test_status_cache_keeps_404_but_not_503(db):
+    cache = core.ThreadCreateStatusCache()
+    node = CountingNode(create_tx_hex(mtype=MessageType.THREAD_POST))
+    for _ in range(2):
+        assert err(core.get_thread_create_status, db, CFG, "cd" * 32, node, cache) == 404
+    assert node.calls == 1
+
+    calls = 0
+
+    def down(method, params):
+        nonlocal calls
+        calls += 1
+        raise ConnectionError("refused")
+    for _ in range(2):
+        assert err(core.get_thread_create_status, db, CFG, "ef" * 32, down, cache) == 503
+    assert calls == 2
+
+
+def test_status_cache_max_entries():
+    cache = core.ThreadCreateStatusCache(max_entries=3)
+    for i in range(5):
+        txid = f"{i:064x}"
+        cache.put(txid, core.ThreadCreateStatus(txid=txid, status="unknown", thread_id=None, height=None))
+    assert len(cache) == 3
+    assert cache.get(f"{0:064x}") is None                # 古いものから捨てる
+    assert cache.get(f"{4:064x}") is not None
 
 
 # ================================================================================

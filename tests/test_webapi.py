@@ -448,6 +448,22 @@ def test_thread_create_status(db_path):
         assert c.get(f"{API}/tx/{'cd' * 32}/thread").json()["status"] == "invalid"
 
 
+def test_thread_create_status_is_cached(db_path):
+    calls = 0
+    base = StatusNode(None)
+
+    def rpc(method, params):
+        nonlocal calls
+        if method == "getrawtransaction":
+            calls += 1
+        return base(method, params)
+
+    with client_of(db_path, rpc) as c:
+        for _ in range(3):
+            assert c.get(f"{API}/tx/{'cd' * 32}/thread").json()["status"] == "unknown"
+    assert calls == 1
+
+
 # ---- 未承認の予告（WEB_API.md 4.9） ----
 
 def test_pending_endpoint(db_path):

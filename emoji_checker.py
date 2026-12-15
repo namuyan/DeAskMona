@@ -49,19 +49,20 @@ def _char_class(ranges: tuple[tuple[int, int], ...]) -> str:
 _EP = _char_class(_EP_RANGES)
 _MODIFIER = "[\U0001F3FB-\U0001F3FF]"       # 肌の色
 _RI = "[\U0001F1E6-\U0001F1FF]"             # 国旗の構成文字
-_VS16 = "️"
-_ZWJ = "‍"
+_VS16 = "\uFE0F"                          # 異体字セレクタ16（絵文字の表示）
+_ZWJ = "\u200D"                           # ゼロ幅接合子
+_KEYCAP = "\u20E3"                        # キーキャップの囲み記号
 
 # 1要素：国旗 / キーキャップ / 地域旗（タグ列） / 絵文字本体（＋肌の色 or VS16）
 _ELEMENT = (
     "(?:"
     f"{_RI}{_RI}"
-    f"|[0-9#*]{_VS16}?⃣"
+    f"|[0-9#*]{_VS16}?{_KEYCAP}"
     f"|\U0001F3F4[\U000E0020-\U000E007E]+\U000E007F"
     f"|{_EP}(?:{_MODIFIER}|{_VS16})?"
     ")"
 )
-# ZWJ で要素を繋いだものも「1個」とみなす（👨‍👩‍👧 など）
+# ZWJ で要素を繋いだものも「1個」とみなす（家族の絵文字 U+1F468 U+200D U+1F469 U+200D U+1F467 など）
 _SINGLE_EMOJI = re.compile(f"{_ELEMENT}(?:{_ZWJ}{_ELEMENT})*")
 
 
@@ -72,16 +73,3 @@ def is_single_emoji(s: str) -> bool:
 
 
 __all__ = ["ICON_MAX_BYTES", "is_single_emoji"]
-
-
-if __name__ == "__main__":
-    ok = ["😀", "❤️", "❤", "👍🏽", "👨‍👩‍👧", "🇯🇵", "1️⃣", "#️⃣",
-          "🏴\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F",
-          "🏳️‍🌈", "👩‍⚕️", "❤️‍🔥", "🧑🏽‍🦰", "©️", "🫠"]
-    ng = ["", "あ", "A", "#", "7", "😀😀", "🇯", "😀 ", "😀" + "́" * 30,
-          "👨‍", "‍👨", "🏽", "️", "😀a"]
-    for s in ok:
-        assert is_single_emoji(s), ("should pass", s, [hex(ord(c)) for c in s])
-    for s in ng:
-        assert not is_single_emoji(s), ("should fail", s, [hex(ord(c)) for c in s])
-    print(f"ok: {len(ok)} passed, {len(ng)} rejected")
