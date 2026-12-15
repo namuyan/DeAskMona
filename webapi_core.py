@@ -1377,9 +1377,12 @@ def _query_thread_create_status(db: Database, cfg: ApiConfig, txid: str, rpc: Rp
         tx = rpc("getrawtransaction", [txid, True])
     except OSError:
         raise ApiError(503, "ノードに接続できません") from None
-    except RuntimeError:
-        # ノードが知らない（mempool から消えた、まだ届いていないなど。txindex=1 なのでチェーン上なら見つかる）
-        return ThreadCreateStatus(txid=txid, status="unknown", thread_id=None, height=None)
+    except RuntimeError as e:
+        if _rpc_code(e) == RPC_INVALID_ADDRESS_OR_KEY:
+            # ノードが知らない（mempool から消えた、まだ届いていないなど。txindex=1 なのでチェーン上なら見つかる）
+            return ThreadCreateStatus(txid=txid, status="unknown", thread_id=None, height=None)
+        # 起動直後（warmup）など、一時的なエラー。unknown にすると UI が「消えた」と案内してしまう
+        raise ApiError(503, f"Tx を確かめられません: {_rpc_message(e)}") from None
     except _RPC_ERRORS as e:
         raise ApiError(503, f"Tx を確かめられません: {e}") from None
     if not isinstance(tx, dict) or not isinstance(tx.get("hex"), str):
@@ -1390,7 +1393,9 @@ def _query_thread_create_status(db: Database, cfg: ApiConfig, txid: str, rpc: Rp
         # witness を含む Tx（サイトで組み立てたものではない）
         raise ApiError(404, "この掲示板のスレッド作成の Tx ではありません") from None
     stream = read_data_stream([bytes(sc) for sc, _ in outputs], cfg.magic)
-    if stream is None or stream[0].message_type != MessageType.THREAD_CREATE:
+    if (stream is None or stream[0].message_type != MessageType.THREAD_CREATE
+            or stream[0].proto_ver != PROTO_VER):
+        # proto_ver が違うものも、この indexer はスレッドにしない（broadcast の検査・indexer と同じ）
         raise ApiError(404, "この掲示板のスレッド作成の Tx ではありません")
     blockhash = tx.get("blockhash")
     if not isinstance(blockhash, str):
@@ -1415,6 +1420,19 @@ def _query_thread_create_status(db: Database, cfg: ApiConfig, txid: str, rpc: Rp
 
 
 # ---- broadcast -----------------------------------------------------------------
+
+RPC_INVALID_ADDRESS_OR_KEY = -5     # getrawtransaction：その Tx が無い
+
+
+def _rpc_code(e: RuntimeError) -> Optional[int]:
+    """jsonrpc.rpc が投げる RuntimeError（RPC の error オブジェクト）のエラーコード。形が違えば None"""
+    arg = e.args[0] if e.args else None
+    if isinstance(arg, dict):
+        code = arg.get("code")
+        if isinstance(code, int) and not isinstance(code, bool):
+            return code
+    return None
+
 
 def _rpc_message(e: RuntimeError) -> str:
     arg = e.args[0] if e.args else e

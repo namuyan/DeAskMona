@@ -1269,6 +1269,23 @@ def test_status_not_a_thread_create(db, tx_hex):
     assert err(core.get_thread_create_status, db, CFG, "cd" * 32, StatusNode(tx_hex)) == 404
 
 
+def test_status_other_proto_ver(db):
+    body = b"\x00t\n"
+    data = struct.pack(">HBBH", MAGIC, int(MessageType.THREAD_CREATE), core.PROTO_VER + 1, len(body)) + body
+    assert err(core.get_thread_create_status, db, CFG, "cd" * 32, StatusNode(signed_tx(data))) == 404
+
+
+def test_status_rpc_error_other_than_not_found(db):
+    """「Tx が無い」（-5）以外の RPC エラー（起動直後の -28 など）は unknown にせず 503"""
+    def warmup(method, params):
+        raise RuntimeError({"code": -28, "message": "Loading block index..."})
+    assert err(core.get_thread_create_status, db, CFG, "cd" * 32, warmup) == 503
+
+    def odd(method, params):
+        raise RuntimeError("no code")
+    assert err(core.get_thread_create_status, db, CFG, "cd" * 32, odd) == 503
+
+
 def test_status_node_unreachable(db):
     def rpc(method, params):
         raise ConnectionError("refused")

@@ -251,11 +251,13 @@ DB が空でも、ノードに接続できなくても **200** を返す（同�
 | `pending` | mempool にある、またはブロックに入ったが indexer がまだそのブロックを処理していない（reorg の処理待ちを含む） | `null` / 入っていればその高さ |
 | `block_full` | indexer が処理したブロックに入ったがスレッドになっておらず、そのブロックのスレッドが64件ある（先に作成されたスレッドで上限に達していた） | `null` / その高さ |
 | `invalid` | indexer が処理したブロックに入ったが、それ以外の理由で無効 | `null` / その高さ |
-| `unknown` | ノードにその Tx が無い（mempool から消えた、まだ届いていないなど） | `null` / `null` |
+| `unknown` | ノードにその Tx が無い（`getrawtransaction` がエラーコード -5 を返した。mempool から消えた、まだ届いていないなど） | `null` / `null` |
 
 - ノードに `getrawtransaction`（verbose）と `getblockheader` を問い合わせる。同期の状態は問わない。ノードに接続できなければ 503。
 - DB にスレッドがあれば、ノードには問い合わせない（`created` はすぐ返る）。DB に無かった結果（`pending`・`unknown`・`invalid`・`block_full` と 404）は、同じ txid について **5秒** 覚えて、その間はノードに問い合わせない（最大1,024件、古いものから捨てる）。503 は覚えない。同じ txid の連打への対策で、別々の txid の連打は流量制限で防ぐ（2.7）。
-- その Tx がこの掲示板（magic）の THREAD_CREATE でなければ 404。
+- その Tx がこの掲示板（magic）の THREAD_CREATE でなければ 404。proto_ver が違うもの（この indexer はスレッドにしない）も 404。
+- `getrawtransaction` の -5 以外のエラー（ノードの起動直後の -28 など）は、一時的なものとして 503（`unknown` にすると、UI が「消えた」と案内してしまうため）。
+- `block_full` は「そのブロックのスレッドが64件ある」ことだけで決める。満杯のブロックでは、無効の理由（投稿者の形式など）を区別しない。サイトで組み立てた Tx なら、ほかの理由で無効になることは実質無い。
 - WebUI は、送った THREAD_CREATE を記録しておき、新しいブロックのたびにこれを呼んで、`created` ならスレッドへの案内、`block_full` なら「同じブロックで先に作成されたスレッドが上限（64件）に達したため、無効になりました」を表示する。
 
 ### 4.9 `GET /api/v1/pending`
@@ -759,6 +761,10 @@ class PendingResponse(BaseModel):
 ### 9.13 端数の上乗せの上限（2026-12-16 追加）
 
 - 5.1 の「約 0.0011 MONA」は手数料率が MIN のときの値だったので、MIN と MAX の両方の値を書いた（仕様 v1.2 の手数料率の調整に合わせた。FABLE_REPORT_PERI の P-12）。
+
+### 9.14 スレッド作成の結果の判定（2026-12-16 追加）
+
+- `get_thread_create_status()`：`unknown` は `getrawtransaction` のエラーコードが -5 のときだけにし、ほかの RPC エラーは 503 にした。proto_ver が違うものは 404 にした。`block_full` の判定の範囲を 4.8 に書いた（FABLE_REPORT_PERI の P-5）。
 
 ---
 
